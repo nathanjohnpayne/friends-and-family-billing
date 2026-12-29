@@ -16,8 +16,9 @@ The adapter verifies repository/revision/workflow provenance, hashes, archive sa
 
 Functions uploads attested source plus a precomputed manifest. The trusted CLI packages those bytes without importing candidate code or rebuilding locally; Google performs its remote container build afterward. Missing manifests or resolvable SDKs in source ancestors fail closed. See [DEPLOYMENT.md](../../DEPLOYMENT.md) for exact tool pins, public inputs, authentication, artifact format, verification and failure handling. Never use `op-preflight --mode all` as deployment setup.
 
-Artifact schema 2 explicitly includes the four monetary modules alongside the
-original five files; retained schema 1 keeps exactly the original set. Both remain
+Artifact schema 3 explicitly includes the four monetary modules alongside the
+original five files and is bound to Functions SDK 7.4.1. Retained schema 2 has the
+same files and retained schema 1 exactly the original set, both bound to SDK 7.4.0. All remain
 byte-bound to their source revision. The extracted monetary-module loading proof
 runs only in credential-free build/tests; deploy discovery still forbids candidate
 imports. Admission does not activate public writers or clear the #629 release gates.
