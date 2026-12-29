@@ -24,11 +24,13 @@ spec.loader.exec_module(deploy)
 SHA = "a" * 40
 
 
-def manifest():
+def manifest(schema=1):
     names = ["resolveShareToken", "requestShareLink", "submitDispute", "getEvidenceUrl", "submitDisputeDecision", "submitRefundConfirmation", "processMailQueue"]
     endpoints = {}
     for name in names:
         endpoint = {key: None for key in ["availableMemoryMb", "timeoutSeconds", "minInstances", "maxInstances", "ingressSettings", "concurrency", "serviceAccountEmail", "vpc"]}
+        if schema == 3:
+            endpoint["secretEnvironmentVariables"] = None
         endpoint.update({"platform": "gcfv2", "entryPoint": name, "region": ["us-central1"], "labels": {}})
         if name == "processMailQueue":
             endpoint.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": False}})
@@ -46,7 +48,7 @@ def fixture(schema=1):
         "functions/firebase.json": {"functions": {"source": "source", "runtime": "nodejs24", "codebase": "default"}},
         "functions/source/package.json": {"main": "index.js", "engines": {"node": "24"}},
         "functions/source/package-lock.json": {},
-        "functions/source/functions.yaml": manifest(),
+        "functions/source/functions.yaml": manifest(schema),
         "functions/source/index.js": "throw Error('CANDIDATE EXECUTED');",
         "functions/source/billing.js": "throw Error('CANDIDATE EXECUTED');",
         "hosting/firebase.json": {"hosting": {"public": "public"}},
@@ -58,7 +60,7 @@ def fixture(schema=1):
         "storage/storage.rules": "rules_version = '2';",
     }
     result = {key: (json.dumps(value) if isinstance(value, dict) else value).encode() for key, value in files.items()}
-    if schema == 2:
+    if schema in (2, 3):
         result.update({"functions/source/" + name: (ROOT / "functions" / name).read_bytes() for name in MONEY_FILES})
     return result
 
@@ -68,7 +70,7 @@ def archive(path, changes=None, extra=None, metadata_changes=None, schema=1, rem
     files.update(changes or {})
     for name in removed:
         del files[name]
-    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "15.34.2", "functionsSdk": "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
+    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "15.34.2", "functionsSdk": "7.4.1" if schema == 3 else "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
     metadata.update(metadata_changes or {})
     files["metadata.json"] = json.dumps(metadata).encode()
     with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
@@ -99,7 +101,7 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertFalse((staging / "source/node_modules").exists())
 
     def test_closed_legacy_and_current_variants_for_every_target(self):
-        for schema in [1, 2]:
+        for schema in [1, 2, 3]:
             for target in deploy.TARGETS:
                 with self.subTest(schema=schema, target=target):
                     archive(self.tar, schema=schema)
@@ -108,15 +110,30 @@ class ArtifactBoundary(unittest.TestCase):
                     self.assertEqual(metadata['schema'], schema)
                     for name in MONEY_FILES:
                         packaged = dest / 'functions/source' / name
-                        self.assertEqual(packaged.exists(), schema == 2)
-                        if schema == 2:
+                        self.assertEqual(packaged.exists(), schema != 1)
+                        if schema != 1:
                             self.assertEqual(packaged.read_bytes(), (ROOT / 'functions' / name).read_bytes())
 
     def test_unsupported_and_crossed_variants_fail_closed(self):
         for i, (schema, metadata) in enumerate([(1, {'schema': 2}), (2, {'schema': 1}),
-                (1, {'schema': True}), (2, {'schema': 2.0}), (2, {'schema': 3}), (2, {'schema': '2'})]):
+                (1, {'schema': True}), (2, {'schema': 2.0}), (2, {'schema': 3}), (3, {'schema': 2}), (3, {'schema': 4}), (2, {'schema': '2'})]):
             with self.subTest(schema=schema, metadata=metadata):
                 archive(self.tar, schema=schema, metadata_changes=metadata)
+                with self.assertRaises(ValueError):
+                    deploy.extract_verified(self.tar, self.work / str(i), SHA, 'functions')
+
+    def test_each_schema_accepts_only_its_own_sdk_and_manifest_shape(self):
+        # Closest false positives: every value is valid for some other schema.
+        cases = [(schema, {'metadata_changes': {'functionsSdk': sdk}})
+                 for schema, sdk in [(1, '7.4.1'), (2, '7.4.1'), (3, '7.4.0'), (3, '7.4.2'), (3, None)]]
+        shape = lambda schema: {'changes': {'functions/source/functions.yaml': json.dumps(manifest(schema)).encode()}}
+        cases += [(1, shape(3)), (2, shape(3)), (3, shape(2))]
+        granted = manifest(3)
+        granted['endpoints']['submitDispute']['secretEnvironmentVariables'] = [{'key': 'RESEND_API_KEY'}]
+        cases.append((3, {'changes': {'functions/source/functions.yaml': json.dumps(granted).encode()}}))
+        for i, (schema, change) in enumerate(cases):
+            with self.subTest(case=i, schema=schema):
+                archive(self.tar, schema=schema, **change)
                 with self.assertRaises(ValueError):
                     deploy.extract_verified(self.tar, self.work / str(i), SHA, 'functions')
 
@@ -150,11 +167,11 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertEqual(calls, [])
 
     def test_main_binds_every_variant_source_byte_before_consumer_for_every_target(self):
-        cases = [(schema, target, None, False, None) for schema in [1, 2] for target in deploy.TARGETS]
+        cases = [(schema, target, None, False, None) for schema in [1, 2, 3] for target in deploy.TARGETS]
         cases.append((2, 'functions', None, True, None))
         cases += [(2, target, name, False, None) for target in deploy.TARGETS for name in MONEY_FILES]
         cases += [(2, 'functions', None, False, 'source/' + name) for name in MONEY_FILES]
-        cases += [(schema, 'functions', None, False, 'source/index.js') for schema in [1, 2]]
+        cases += [(schema, 'functions', None, False, 'source/index.js') for schema in [1, 2, 3]]
         cases += [(2, target, None, False, name) for target, name in [('hosting', 'public/index.html'), ('firestore:rules', 'firestore.rules'), ('storage', 'storage.rules')]]
         copytree = shutil.copytree
         for i, (schema, target, changed, drop_before_copy, mutate_before_copy) in enumerate(cases):
@@ -228,7 +245,7 @@ class ArtifactBoundary(unittest.TestCase):
         subprocess.run([node, str(ROOT / 'scripts/check-functions-modules.cjs'), str(staging / 'source')], env=env, cwd=self.work, check=True, timeout=30)
 
     def test_private_consumer_preserves_schema_even_when_reduced_hashes_match(self):
-        for schema, drop in [(1, False), (2, False), (2, True)]:
+        for schema, drop in [(1, False), (2, False), (2, True), (3, False), (3, True)]:
             with self.subTest(schema=schema, drop=drop):
                 work = self.work / (str(schema) + str(drop))
                 work.mkdir()
@@ -603,7 +620,7 @@ class ArtifactBoundary(unittest.TestCase):
         env = deploy.child_environment(home, '/usr/bin:/bin')
         version = subprocess.check_output([str(node), str(cli), '--version'], env=env, cwd=self.work, text=True, timeout=30)
         self.assertEqual(version.strip(), deploy.CLI_VERSION)
-        for schema in [1, 2]:
+        for schema in [1, 2, 3]:
             archive(self.tar, schema=schema)
             staging, _ = deploy.extract_verified(self.tar, self.work / str(schema), SHA, 'functions')
             # Every candidate module is a tripwire, including unused schema2 files.

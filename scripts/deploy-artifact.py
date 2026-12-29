@@ -23,7 +23,6 @@ REPOSITORY = "nathanjohnpayne/friends-and-family-billing"
 PROJECT = "friends-and-family-billing"
 WORKFLOW = "build-artifact.yml"
 CLI_VERSION = "15.34.2"
-SDK_VERSION = "7.4.0"
 HELPER_SHA256 = "d9bcfade8ffdac647dd7dbbeab799545749198ba63a3b2a9100d5b3cd7d4fbff"
 # Owner decision 2026-11-10: the deploy credential is the project's long-lived
 # deployer service-account key, a 1Password document in the Firebase vault
@@ -42,10 +41,15 @@ TARGETS = {"functions": "functions", "hosting": "hosting", "firestore:rules": "f
 BANNED = {".npmrc", ".bin", "node_modules", ".git", ".firebaserc"}
 FORBIDDEN_KEYS = {"predeploy", "postdeploy", "lifecycleHooks", "extensions", "frameworksBackend", "configDir", "schemaFilePath", "baseImageUri", "command", "args", "dataConnectGraphqlTrigger"}
 LEGACY_FUNCTION_FILES = frozenset({"index.js", "billing.js", "package.json", "package-lock.json", "functions.yaml"})
+CURRENT_FUNCTION_FILES = LEGACY_FUNCTION_FILES | {"money.js", "money.mjs", "household-money.js", "household-money.mjs"}
 FUNCTION_VARIANTS = {
     1: LEGACY_FUNCTION_FILES,
-    2: LEGACY_FUNCTION_FILES | {"money.js", "money.mjs", "household-money.js", "household-money.mjs"},
+    2: CURRENT_FUNCTION_FILES,
+    3: CURRENT_FUNCTION_FILES,
 }
+# Each schema is bound to the one SDK that generated its manifest, so retained
+# schema 1/2 artifacts stay valid for rollback without admitting mixed pairs.
+SDK_VERSIONS = {1: "7.4.0", 2: "7.4.0", 3: "7.4.1"}
 
 
 def strict_json(data):
@@ -95,7 +99,7 @@ def validate_config(root, target, schema):
         require(isinstance(package, dict) and package.get("main") == "index.js" and package.get("engines") == {"node": "24"}, "Functions must use index.js/nodejs24")
         require(not package.get("scripts"), "Functions package scripts are forbidden")
         manifest = strict_json((source / "functions.yaml").read_bytes())
-        # SDK7.4.0 emits empty extensions plus a declared secret parameter.
+        # The SDK emits empty extensions plus a declared secret parameter.
         require(isinstance(manifest, dict) and set(manifest) == {"specVersion", "endpoints", "params", "requiredAPIs", "extensions"}, "Unsupported Functions manifest fields")
         require(manifest["extensions"] == {} and manifest["requiredAPIs"] == [], "Extensions/API widening forbidden")
         require(manifest["params"] == [{"type": "secret", "name": "RESEND_API_KEY"}], "Unexpected manifest parameters")
@@ -105,6 +109,9 @@ def validate_config(root, target, schema):
         require(manifest.get("specVersion") == "v1alpha1", "Unexpected Functions manifest version")
         for name, endpoint in manifest["endpoints"].items():
             reset = {key: None for key in ["availableMemoryMb", "timeoutSeconds", "minInstances", "maxInstances", "ingressSettings", "concurrency", "serviceAccountEmail", "vpc"]}
+            if schema == 3:
+                # SDK7.4.1 also resets secrets on endpoints that declare none.
+                reset["secretEnvironmentVariables"] = None
             expected = {**reset, "platform": "gcfv2", "entryPoint": name, "region": ["us-central1"], "labels": {}}
             if name == "processMailQueue":
                 expected.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": False}})
@@ -159,7 +166,7 @@ def extract_verified(archive, destination, sha, target):
         metadata = strict_json(tf.extractfile(files["metadata.json"]).read())
         require(set(metadata) == {"schema", "repository", "sourceSha", "firebaseCli", "functionsSdk", "files"}, "Unexpected artifact metadata fields")
         require(type(metadata["schema"]) is int and metadata["schema"] in FUNCTION_VARIANTS and metadata["repository"] == REPOSITORY and metadata["sourceSha"] == sha, "Artifact identity mismatch")
-        require(metadata["firebaseCli"] == CLI_VERSION and metadata["functionsSdk"] == SDK_VERSION, "Artifact tool version mismatch")
+        require(metadata["firebaseCli"] == CLI_VERSION and metadata["functionsSdk"] == SDK_VERSIONS[metadata["schema"]], "Artifact tool version mismatch")
         hashes = metadata["files"]
         require(isinstance(hashes, dict) and set(hashes) == set(files) - {"metadata.json"}, "Artifact file allowlist mismatch")
         for name, member in files.items():

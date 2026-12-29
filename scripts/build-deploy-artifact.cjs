@@ -6,6 +6,10 @@ const { execFileSync } = require('node:child_process');
 const FUNCTION_FILES = ['index.js', 'billing.js', 'package.json', 'package-lock.json', 'functions.yaml',
   'money.js', 'money.mjs', 'household-money.js', 'household-money.mjs'];
 
+// Artifact schema 3 is bound to this exact SDK; scripts/deploy-artifact.py
+// refuses any other pairing. Change both together.
+const FUNCTIONS_SDK = '7.4.1';
+
 function requireCondition(ok, message) { if (!ok) throw new Error(message); }
 function copyTree(source, dest, root = true) {
   fs.mkdirSync(dest, { recursive: true });
@@ -47,7 +51,7 @@ function build() {
   command('npm', ['run', 'build'], source);
   command('node', ['stamp-version.js'], source);
   const functionSource = path.join(source, 'functions');
-  requireCondition(JSON.parse(fs.readFileSync(path.join(functionSource, 'node_modules/firebase-functions/package.json'))).version === '7.4.0', 'SDK pin mismatch');
+  requireCondition(JSON.parse(fs.readFileSync(path.join(functionSource, 'node_modules/firebase-functions/package.json'))).version === FUNCTIONS_SDK, 'SDK pin mismatch');
   command('node', [path.join(functionSource, 'node_modules/firebase-functions/lib/bin/firebase-functions.js')], functionSource, { FUNCTIONS_CONTROL_API: 'true', FUNCTIONS_MANIFEST_OUTPUT_PATH: path.join(functionSource, 'functions.yaml'), GCLOUD_PROJECT: config.projectId, GOOGLE_CLOUD_PROJECT: config.projectId });
   const bundle = '/work/bundle';
   fs.mkdirSync(bundle);
@@ -76,7 +80,7 @@ function build() {
     }
   }
   hashTree(bundle);
-  json('metadata.json', { schema: 2, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '15.34.2', functionsSdk: '7.4.0', files: hashes });
+  json('metadata.json', { schema: 3, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '15.34.2', functionsSdk: FUNCTIONS_SDK, files: hashes });
   const name = 'ffb-deploy-' + process.env.SOURCE_SHA + '.tar';
   // Explicit file entries avoid ./ names and directory metadata portability.
   command('tar', ['--format=ustar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-cf', '/output/' + name, ...Object.keys(hashes).sort(), 'metadata.json'], bundle);

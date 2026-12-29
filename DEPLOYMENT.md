@@ -15,7 +15,7 @@ The build uses two **public Actions variables** configured by the maintainer:
 
 These public client identifiers are not deployment credentials. They are provided through the Actions variable API, never committed or printed. Production requires project `friends-and-family-billing`; the E2E stub is rejected. CI creates its own temporary `.env.local` and runtime config bridge from those inputs; it does not read an operator's ignored local configuration. Local `npm run build` remains a development check, not deployment material.
 
-CI performs the real React production build, assembly and version stamp. It installs the locked Functions dependencies and generates `functions.yaml` with SDK7.4.0 in the same credential-free container. Declaring the `RESEND_API_KEY` secret is supported; reading its value during discovery is not. The container also exercises the pinned Firebase CLI's manifest discovery with candidate imports and child processes forbidden.
+CI performs the real React production build, assembly and version stamp. It installs the locked Functions dependencies and generates `functions.yaml` with SDK7.4.1 in the same credential-free container. Declaring the `RESEND_API_KEY` secret is supported; reading its value during discovery is not. The container also exercises the pinned Firebase CLI's manifest discovery with candidate imports and child processes forbidden.
 
 A separate runner, with no checkout or candidate execution, attests the successful main build. Pull requests run the real build and isolation proof but publish only the proof receipt, never an attested deployment artifact. Deployment material is named `ffb-deploy-<full-source-SHA>` and consists of one tar archive and `SHA256SUMS`.
 
@@ -63,21 +63,26 @@ Never use `op-preflight --mode all`/deploy exports, `npm run deploy`, local pred
 
 ## Functions guarantee and limits
 
-The producer emits artifact metadata schema `2`. Its exact Functions source set
+The producer emits artifact metadata schema `3`. Its exact Functions source set
 is `index.js`, `billing.js`, `package.json`, `package-lock.json`, `functions.yaml`,
 `money.js`, `money.mjs`, `household-money.js` and `household-money.mjs`. The
 household wrapper loads `household-money.mjs`, which imports `money.mjs`; the
 separate `money.js` wrapper loads `money.mjs`. Further dependencies require
 explicit reviewed admission. No caller-supplied list or wildcard registers files.
 
-The trusted consumer also accepts retained schema `1` artifacts with exactly the
+The trusted consumer also accepts retained schema `2` artifacts with the same nine
+files and retained schema `1` artifacts with exactly the
 original five files (`index.js`, `billing.js`, `package.json`, `package-lock.json`,
 `functions.yaml`). Schema/file-set mismatches and unknown schemas fail closed.
-Both variants retain the same repository, revision, digest, attestation and tool
+Each schema is bound to one Functions SDK: schemas `1` and `2` to 7.4.0, schema `3`
+to 7.4.1, whose manifest also resets `secretEnvironmentVariables` on every endpoint
+that declares no secret. A Functions SDK upgrade therefore needs a new reviewed
+schema, and a mismatched SDK or manifest shape fails closed.
+All variants retain the same repository, revision, digest, attestation and tool
 checks; every admitted source file except generated `functions.yaml` is compared
 with the original git bytes at that full revision, even for other deploy targets.
 The declared schema stays bound through the selected-stage copy, credential
-consumer and final Firebase launch; a reduced schema 2 tree cannot become schema 1.
+consumer and final Firebase launch; a reduced schema 2 or 3 tree cannot become schema 1.
 Copied files must match the selected target's original attested metadata hashes;
 copied bytes never establish replacement expected hashes for later checks.
 Compatibility permits a separately approved rollback only while the original
