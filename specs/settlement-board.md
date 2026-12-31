@@ -20,7 +20,7 @@ Covers the settlement board component for tracking household payment status, the
 ### SettlementBoard Component
 
 - Renders nothing when there are no family members.
-- Renders a "Settlement Board" header with filter chips (All, Outstanding, Partial, Settled).
+- Renders a "Settlement Board" header with filter chips (All, Outstanding, Partial, Settled, Credit, Open review), each with a count.
 - Shows "Linked Groups N" count in the filter bar when households with linked members exist.
 - Shows only parent and independent members as top-level cards; linked children are nested under their parent.
 - Displays "Outstanding" badge for unpaid members and "Settled" badge for fully paid members.
@@ -40,6 +40,8 @@ Covers the settlement board component for tracking household payment status, the
 - Bill breakdown shows "Primary Member Calculation" header for households; each bill row displays a formula showing the split math (e.g., "$300.00 / month × 12 ÷ 8 members = $450.00").
 - Bill breakdown includes per-person subtotal and household grand total rows.
 - Filter chips filter the displayed cards by payment status; shows "No households match this filter." when no cards match.
+- Every household with valid figures is in exactly one of Outstanding, Partial, Settled and Credit. The Settled chip counts households whose balance is exactly zero, and the Credit chip counts households holding a Credit. The two together equal `paidCount` from `calculateSettlementMetrics`, which is the dashboard's Settled KPI, so the Settled chip alone is lower than the KPI whenever a household holds a Credit (#553).
+- Open review is cross-cutting: it counts households with an open or in-review Review Request, whatever their payment status.
 - Expanded detail shows primary actions (Record Payment, Payment History, Text Invoice) as direct buttons.
 - Secondary actions (Email Invoice, Generate Share Link, Manage Share Links) are in a three-dot overflow menu.
 - Shows "Record Payment" button for outstanding members; hides it when `readOnly` is true or when the member is fully settled.
