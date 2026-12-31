@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { within } from '@testing-library/react';
+import { createRequire } from 'node:module';
 import {
     getInvoiceSummaryContext as getInvoiceSummaryContextResult,
     buildInvoiceSubject as buildInvoiceSubjectResult,
@@ -16,6 +17,7 @@ import { invoiceMembers, invoiceBills, invoiceSeeds, invoiceYear, lindqvistSeed 
 function getInvoiceSummaryContext(members, bills, payments, id, year, settings, owed = [], refunds = []) {
     return getInvoiceSummaryContextResult(members, bills, payments, id, year, settings, owed, refunds);
 }
+const { simpleMarkdownToHtml } = createRequire(import.meta.url)('../../../functions/index.js')._testHelpers;
 const buildInvoiceSubject = (...args) => buildInvoiceSubjectResult(...args).value;
 const buildInvoiceBody = (...args) => buildInvoiceBodyResult(...args).value;
 const renderInvoiceTemplate = (...args) => renderInvoiceTemplateResult(...args).value;
@@ -1102,5 +1104,55 @@ describe('carried from <year> on the invoice (ADR 0009, #604)', () => {
         const ctx = ctxFor(1);
         expect(buildInvoiceBodyResult({ ...ctx, carriedTotal: 50 }, 'full', shareUrl, 'email')).toEqual({ ok: false, kind: 'financial-unavailable', householdId: 1 });
         expect(buildInvoiceBodyResult({ ...ctx, carriedItems: { ...ctx.carriedItems, items: [{ amount: NaN }] } }, 'full', shareUrl, 'email').ok).toBe(false);
+    });
+});
+
+// What the owner typed as `[text]()` reaches every output; only a link to
+// %share_link% is dropped when there is no share URL (#450).
+describe('empty link targets in invoice output (#450)', () => {
+    const SHARE_URL = 'https://example.com/share/abc123';
+    const literal = 'Open [Portal]() now';
+    const sources = [
+        ['plain emailMessage', (text) => ({ emailMessage: text })],
+        ['stored document', (text) => ({ emailMessage: text, emailMessageDocument: plainTextToDoc(text) })],
+    ];
+    const outputs = (settings, shareUrl) => {
+        const ctx = getInvoiceSummaryContext(members, bills, [], 1, year, settings);
+        const payload = buildInvoiceTemplateEmailPayload(ctx, shareUrl);
+        const textOf = (html) => new DOMParser().parseFromString(html, 'text/html').body.textContent;
+        return {
+            preview: textOf(payload.html),
+            testEmail: textOf(simpleMarkdownToHtml(payload.markdown)),
+            body: buildInvoiceBody(ctx, 'text-only', shareUrl, 'email'),
+        };
+    };
+
+    describe.each(sources)('from a %s', (_name, settingsFor) => {
+        it.each([['with', SHARE_URL], ['without', '']])('keeps [Portal]() literal %s a share URL', (_label, shareUrl) => {
+            const result = outputs(settingsFor(literal), shareUrl);
+            expect(result.preview).toContain(literal);
+            expect(result.testEmail).toContain(literal);
+            expect(result.body).toContain(literal);
+        });
+
+        it.each([
+            '[Pay online](%share_link%)',
+            '[Pay online]( %share_link% )',
+            '[%share_link%](%share_link%)',
+        ])('drops %s, but not [Portal](), without a share URL', (shareLinkForm) => {
+            const result = outputs(settingsFor(literal + ' ' + shareLinkForm + ' end'), '');
+            for (const sent of [result.testEmail, result.body]) {
+                expect(sent).toContain(literal + '  end');
+                expect(sent).not.toContain('Pay online');
+                expect(sent).not.toContain('\\');
+            }
+        });
+    });
+
+    it('scans a long run of unclosed brackets in linear time', () => {
+        const ctx = getInvoiceSummaryContext(members, bills, [], 1, year, { emailMessage: '['.repeat(100000) });
+        const started = Date.now();
+        buildInvoiceBody(ctx, 'text-only', '', 'email');
+        expect(Date.now() - started).toBeLessThan(1000);
     });
 });
