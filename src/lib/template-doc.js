@@ -324,13 +324,16 @@ function applyItalic(nodes) {
 
 function applyLinks(nodes) {
     // Each alternative consumes at least one character, and the two branches are
-    // disjoint on their first character ([^()] vs `(`), so the outer `*` has
+    // disjoint on their first character ([^()] vs `(`), so the outer `+` has
     // exactly one way to divide any input. The previous `[^()]*` inside that
     // alternation could match empty, giving the engine exponentially many ways
     // to split the same text and turning an unclosed target like `[x](%%%%%…`
-    // into exponential backtracking -- CodeQL js/redos, alert #1. Behaviour is
-    // unchanged: one level of balanced parens in the target is still accepted.
-    const linkPattern = /\[([^\]]+)\]\(((?:[^()]|\([^()]*\))*)\)/g;
+    // into exponential backtracking -- CodeQL js/redos, alert #1. One level of
+    // balanced parens in the target is accepted.
+    //
+    // The target needs at least one character: `[text]()` stays literal text,
+    // because serialization has no way to write a link with an empty href (#450).
+    const linkPattern = /\[([^\]]+)\]\(((?:[^()]|\([^()]*\))+)\)/g;
     return splitByPattern(nodes, linkPattern, (linkText, match) => {
         return [{
             type: 'text',
