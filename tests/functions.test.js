@@ -23,8 +23,9 @@ const {
     getHouseholdOpeningBalance,
 } = require(path.join(__dirname, '..', 'functions', 'billing'));
 
-const { _testHelpers, resolveShareToken } = require(path.join(__dirname, '..', 'functions', 'index'));
-const { getFirestore, FieldValue } = require(require.resolve('firebase-admin/firestore', { paths: [path.join(__dirname, '..', 'functions')] }));
+const { _testHelpers, resolveShareToken, processMailQueue } = require(path.join(__dirname, '..', 'functions', 'index'));
+const { getAuth } = require(require.resolve('firebase-admin/auth', { paths: [path.join(__dirname, '..', 'functions')] }));
+const { getFirestore, FieldValue, Timestamp } = require(require.resolve('firebase-admin/firestore', { paths: [path.join(__dirname, '..', 'functions')] }));
 const {
     validateToken,
     validateDisputeInput,
@@ -42,6 +43,9 @@ const {
     MAIL_RATE_LIMIT,
     MAIL_RATE_WINDOW_MS,
     markdownToPlainText,
+    decideMailClaim,
+    MAIL_CLAIM_LEASE_MS,
+    MAIL_RECLAIM_WINDOW_MS,
 } = _testHelpers;
 
 // ──────────────── computeMemberSummary ───────────────────────
@@ -994,6 +998,207 @@ describe('markdownToPlainText (processMailQueue text alternative)', () => {
 
     it('leaves list, quote and plain lines as they are', () => {
         assert.equal(markdownToPlainText('- a\n1. b\n> c\nplain 2 * 3'), '- a\n1. b\n> c\nplain 2 * 3');
+    });
+});
+
+// ──────────────── processMailQueue claim lease (#471) ──────────────
+
+const MAIL_NOW = 1_700_000_000_000;
+const pendingMail = { to: 'ada@example.com', subject: 'Invoice', body: 'Hello', uid: 'owner', origin: 'server', status: 'pending', createdAt: Timestamp.fromMillis(MAIL_NOW) };
+const claimedMail = (ageMs, extra = {}) => ({ ...pendingMail, status: 'processing', claimId: 'crashed', claimedAt: Timestamp.fromMillis(MAIL_NOW - ageMs), ...extra });
+
+describe('decideMailClaim (#471)', () => {
+    const decide = (data, createdMs = MAIL_NOW - MAIL_CLAIM_LEASE_MS) => decideMailClaim(data, MAIL_NOW, createdMs);
+
+    it('claims a pending document', () => {
+        assert.equal(decide(pendingMail), 'claim');
+    });
+
+    it('leaves a live lease alone until the lease has fully elapsed', () => {
+        assert.equal(decide(claimedMail(0)), 'skip');
+        assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS - 1)), 'skip');
+        assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS)), 'claim');
+    });
+
+    it('never reclaims settled or unrecognized statuses, however old the claim', () => {
+        for (const status of ['sent', 'error', 'unknown', 'blocked', undefined]) {
+            assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS * 2, { status })), 'skip', String(status));
+        }
+    });
+
+    it('never reclaims a claim whose time is missing, malformed or in the future', () => {
+        const old = MAIL_NOW - MAIL_CLAIM_LEASE_MS * 2;
+        for (const claimedAt of [undefined, null, 0, old, new Date(old).toISOString(), { seconds: old / 1000 }, Timestamp.fromMillis(MAIL_NOW + 1)]) {
+            assert.equal(decide(claimedMail(0, { claimedAt })), 'skip', JSON.stringify(claimedAt));
+        }
+        assert.equal(decide({ ...pendingMail, status: 'processing' }), 'skip');
+    });
+
+    it('never reclaims a versioned Charge Notice intent or any other non-generic format', () => {
+        for (const extra of [{ version: 1 }, { chargeNoticeId: 'n1' }, { schemaVersion: 1, attempt: 1 }, { someFutureField: null }]) {
+            assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS * 2, extra)), 'skip', JSON.stringify(extra));
+        }
+    });
+
+    it('expires instead of re-sending once the provider may have forgotten the idempotency key', () => {
+        const stale = claimedMail(MAIL_CLAIM_LEASE_MS);
+        assert.equal(decide(stale, MAIL_NOW - MAIL_RECLAIM_WINDOW_MS + 1), 'claim');
+        assert.equal(decide(stale, MAIL_NOW - MAIL_RECLAIM_WINDOW_MS), 'expire');
+    });
+
+    it('keeps the lease above the 9-minute function timeout ceiling and the window inside 24 hours', () => {
+        assert.ok(MAIL_CLAIM_LEASE_MS > 540_000);
+        assert.ok(MAIL_RECLAIM_WINDOW_MS + 540_000 < 24 * 60 * 60 * 1000);
+    });
+});
+
+/**
+ * One mailQueue document behind the real processMailQueue handler. Transactions
+ * use optimistic concurrency like Firestore: a commit whose read is stale reruns.
+ * `send` stands in for the Resend HTTP call.
+ */
+function mailQueueHarness(t, initial, { ageMs = 0, send } = {}) {
+    const mail = { doc: { ...initial }, now: MAIL_NOW, sends: [], conflicts: 0 };
+    const createTime = Timestamp.fromMillis(MAIL_NOW - ageMs);
+    let revision = 0;
+    const snapshot = () => {
+        const data = { ...mail.doc };
+        return { exists: true, data: () => data, get: (field) => data[field], createTime, readTime: Timestamp.fromMillis(mail.now) };
+    };
+    const write = (fields) => {
+        for (const [key, value] of Object.entries(fields)) {
+            mail.doc[key] = value instanceof FieldValue ? Timestamp.fromMillis(mail.now) : value;
+        }
+        revision++;
+    };
+    const ref = { id: 'mail1', get: async () => snapshot(), update: async (fields) => write(fields) };
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(getFirestore(), 'runTransaction', async (fn) => {
+        for (;;) {
+            const writes = [];
+            let readRevision;
+            const result = await fn({
+                get: async () => { readRevision = revision; const snap = snapshot(); await null; return snap; },
+                update: (_ref, fields) => writes.push(fields)
+            });
+            if (writes.length && readRevision !== revision) { mail.conflicts++; continue; }
+            writes.forEach(write);
+            return result;
+        }
+    });
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+        mail.sends.push({ key: new Headers(options.headers).get('Idempotency-Key'), body: options.body });
+        return send ? send(mail.sends.length) : Response.json({ id: 'resend_1' });
+    });
+    const previousKey = process.env.RESEND_API_KEY;
+    process.env.RESEND_API_KEY = 'test';
+    t.after(() => {
+        if (previousKey === undefined) delete process.env.RESEND_API_KEY;
+        else process.env.RESEND_API_KEY = previousKey;
+    });
+    mail.deliver = () => processMailQueue.run({ data: { ref } });
+    return mail;
+}
+
+describe('processMailQueue claim lease (#471)', () => {
+    it('claims a pending document with a server-timestamp lease and sends it once', async (t) => {
+        const mail = mailQueueHarness(t, pendingMail);
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'sent');
+        assert.equal(mail.doc.resendId, 'resend_1');
+        assert.equal(mail.doc.claimedAt.toMillis(), MAIL_NOW);
+        await mail.deliver();
+        assert.equal(mail.sends.length, 1);
+    });
+
+    it('recovers on the next delivery after a crash between acceptance and the status write, reusing the idempotency key', async (t) => {
+        let accepted;
+        const reachedProvider = new Promise((resolve) => { accepted = resolve; });
+        const mail = mailQueueHarness(t, pendingMail, {
+            // The first invocation never gets past the provider call.
+            send: (n) => n === 1 ? (accepted(), new Promise(() => {})) : Response.json({ id: 'resend_1' })
+        });
+        mail.deliver();
+        await reachedProvider;
+        assert.equal(mail.doc.status, 'processing');
+
+        mail.now += MAIL_CLAIM_LEASE_MS - 1;
+        await mail.deliver();
+        assert.equal(mail.sends.length, 1);
+        assert.equal(mail.doc.status, 'processing');
+
+        mail.now += 1;
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'sent');
+        assert.equal(mail.sends.length, 2);
+        assert.equal(mail.sends[0].key, 'mailQueue/mail1');
+        assert.deepEqual(mail.sends[1], mail.sends[0]);
+    });
+
+    it('settles a reclaimed document as error when the re-send fails', async (t) => {
+        const mail = mailQueueHarness(t, claimedMail(MAIL_CLAIM_LEASE_MS), { ageMs: MAIL_CLAIM_LEASE_MS,
+            send: () => Response.json({ name: 'validation_error', message: 'Rejected.' }, { status: 422 }) });
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'error');
+        assert.equal(mail.doc.error, 'Rejected.');
+    });
+
+    for (const [name, initial] of [['pending', pendingMail], ['expired-lease', claimedMail(MAIL_CLAIM_LEASE_MS)]]) {
+        it(`lets only one of two concurrent deliveries claim a${name === 'pending' ? '' : 'n'} ${name} document`, async (t) => {
+            const mail = mailQueueHarness(t, initial, { ageMs: MAIL_CLAIM_LEASE_MS });
+            await Promise.all([mail.deliver(), mail.deliver()]);
+            assert.ok(mail.conflicts > 0, 'the deliveries must actually race');
+            assert.equal(mail.sends.length, 1);
+            assert.equal(mail.doc.status, 'sent');
+        });
+    }
+
+    it('does not let an invocation that lost its lease overwrite the new holder\'s result', async (t) => {
+        let failFirst;
+        let accepted;
+        const reachedProvider = new Promise((resolve) => { accepted = resolve; });
+        const mail = mailQueueHarness(t, pendingMail, {
+            send: (n) => n === 1 ? new Promise((_, reject) => { failFirst = reject; accepted(); }) : Response.json({ id: 'resend_1' })
+        });
+        const stalled = mail.deliver();
+        await reachedProvider;
+        mail.now += MAIL_CLAIM_LEASE_MS;
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'sent');
+        failFirst(new Error('socket closed'));
+        await stalled;
+        assert.equal(mail.doc.status, 'sent');
+        assert.ok(!Object.hasOwn(mail.doc, 'error'));
+    });
+
+    it('settles an expired claim as error without sending once deduplication is no longer assured', async (t) => {
+        const mail = mailQueueHarness(t, claimedMail(MAIL_CLAIM_LEASE_MS), { ageMs: MAIL_RECLAIM_WINDOW_MS });
+        await mail.deliver();
+        assert.equal(mail.sends.length, 0);
+        assert.equal(mail.doc.status, 'error');
+        assert.match(mail.doc.error, /could not be confirmed/);
+    });
+
+    it('still applies the client sender policy to a reclaimed document', async (t) => {
+        const { origin: _origin, ...clientMail } = claimedMail(MAIL_CLAIM_LEASE_MS);
+        const mail = mailQueueHarness(t, clientMail, { ageMs: MAIL_CLAIM_LEASE_MS });
+        t.mock.method(getAuth(), 'getUser', async () => ({ email: 'owner@example.com', emailVerified: false }));
+        await mail.deliver();
+        assert.equal(mail.sends.length, 0);
+        assert.equal(mail.doc.status, 'error');
+        assert.match(mail.doc.error, /Verify your account email/);
+    });
+
+    it('leaves settled mail and versioned Notice intents untouched on redelivery', async (t) => {
+        for (const extra of [{ status: 'sent' }, { status: 'error' }, { version: 1, chargeNoticeId: 'n1' }, { status: 'unknown', version: 1 }]) {
+            const initial = claimedMail(MAIL_CLAIM_LEASE_MS * 2, extra);
+            await t.test(JSON.stringify(extra), async (t) => {
+                const mail = mailQueueHarness(t, initial, { ageMs: MAIL_RECLAIM_WINDOW_MS });
+                await mail.deliver();
+                assert.equal(mail.sends.length, 0);
+                assert.deepEqual(mail.doc, initial);
+            });
+        }
     });
 });
 

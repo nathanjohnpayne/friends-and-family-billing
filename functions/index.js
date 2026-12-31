@@ -1414,6 +1414,37 @@ async function authorizeClientMail(uid, to) {
   return { ok: true };
 }
 
+// ── Mail claim lease ───────────────────────────────────────────────────────
+
+/** A claim older than this is abandoned. Longer than the 9-minute maximum timeout of an event-driven function. */
+const MAIL_CLAIM_LEASE_MS = 10 * 60 * 1000;
+/** Resend keeps an idempotency key for 24 hours; never re-send a document older than this. */
+const MAIL_RECLAIM_WINDOW_MS = 23 * 60 * 60 * 1000;
+/**
+ * Every field a generic mailQueue document can carry while it is claimed. A
+ * document with any other field is not generic mail and is never reclaimed:
+ * versioned Charge Notice intents (ADR 0012) must not be replayed. Add a field
+ * here only when a generic writer starts to set it.
+ */
+const GENERIC_MAIL_FIELDS = new Set(["to", "subject", "body", "uid", "status", "createdAt", "origin", "claimedAt", "claimId"]);
+
+/**
+ * Decide what a delivery may do with a queue document. `nowMs` and `createdMs`
+ * are Firestore server times (snapshot read time and document create time).
+ *   "claim"  - send it: pending, or processing with an expired lease
+ *   "expire" - lease expired, but too old for a deduplicated re-send
+ *   "skip"   - settled, held by a live lease, without a valid claim time, or
+ *              not generic mail
+ */
+function decideMailClaim(data, nowMs, createdMs) {
+  if (data.status === "pending") return "claim";
+  if (data.status !== "processing") return "skip";
+  if (!Object.keys(data).every((key) => GENERIC_MAIL_FIELDS.has(key))) return "skip";
+  if (!(data.claimedAt instanceof Timestamp)) return "skip";
+  if (nowMs - data.claimedAt.toMillis() < MAIL_CLAIM_LEASE_MS) return "skip";
+  return nowMs - createdMs < MAIL_RECLAIM_WINDOW_MS ? "claim" : "expire";
+}
+
 /**
  * Firestore-triggered email sender. The client writes a document to
  * mailQueue/{docId} with { to, subject, body, uid, status: 'pending' }.
@@ -1421,7 +1452,11 @@ async function authorizeClientMail(uid, to) {
  * with the result ({ status: 'sent', resendId } or { status: 'error', error }).
  *
  * Uses a transactional claim step (pending → processing) to prevent
- * duplicate sends on at-least-once Firestore trigger redelivery.
+ * duplicate sends on at-least-once Firestore trigger redelivery. The claim is
+ * a lease: a later delivery may take over a claim abandoned by a crash (see
+ * decideMailClaim), and the Resend idempotency key stops a second email if the
+ * first send was accepted. Trigger retries are off, so nothing here schedules
+ * that later delivery.
  *
  * HTML is always rendered server-side from `body` via simpleMarkdownToHtml();
  * queue documents cannot supply their own HTML or reply-to address.
@@ -1441,15 +1476,20 @@ exports.processMailQueue = onDocumentCreated(
     const docRef = snap.ref;
 
     // Atomically claim the document: pending → processing.
-    // If another invocation already claimed it, the transaction fails and we bail out.
+    // If another invocation holds the claim or already settled it, we bail out.
+    const claimId = crypto.randomUUID();
     let data;
     try {
       data = await db.runTransaction(async (tx) => {
         const freshSnap = await tx.get(docRef);
         if (!freshSnap.exists) return null;
         const d = freshSnap.data();
-        if (d.status !== "pending") return null; // Already claimed or processed
-        tx.update(docRef, { status: "processing" });
+        const decision = decideMailClaim(d, freshSnap.readTime.toMillis(), freshSnap.createTime.toMillis());
+        if (decision === "expire") {
+          tx.update(docRef, { status: "error", error: "Email delivery was interrupted and could not be confirmed.", processedAt: FieldValue.serverTimestamp() });
+        }
+        if (decision !== "claim") return null;
+        tx.update(docRef, { status: "processing", claimedAt: FieldValue.serverTimestamp(), claimId });
         return d;
       });
     } catch (err) {
@@ -1457,26 +1497,34 @@ exports.processMailQueue = onDocumentCreated(
       return;
     }
 
-    if (!data) return; // Already claimed by another invocation
+    if (!data) return; // Not ours to send
+
+    // Record the outcome only while we still hold the claim, so an invocation
+    // that lost its lease cannot overwrite the result of the one that took over.
+    const settle = (outcome) => db.runTransaction(async (tx) => {
+      const current = await tx.get(docRef);
+      if (current.get("status") !== "processing" || current.get("claimId") !== claimId) return;
+      tx.update(docRef, outcome);
+    });
 
     const { to, subject, body, uid } = data;
     const isServerOrigin = data.origin === MAIL_ORIGIN_SERVER;
 
     // Validate required fields
     if (!uid || typeof uid !== "string") {
-      await docRef.update({ status: "error", error: "Missing uid.", processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "error", error: "Missing uid.", processedAt: FieldValue.serverTimestamp() });
       return;
     }
     if (!to || typeof to !== "string" || !to.includes("@")) {
-      await docRef.update({ status: "error", error: "Valid recipient email is required.", processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "error", error: "Valid recipient email is required.", processedAt: FieldValue.serverTimestamp() });
       return;
     }
     if (!subject || typeof subject !== "string") {
-      await docRef.update({ status: "error", error: "Subject is required.", processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "error", error: "Subject is required.", processedAt: FieldValue.serverTimestamp() });
       return;
     }
     if (!body || typeof body !== "string") {
-      await docRef.update({ status: "error", error: "Email body is required.", processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "error", error: "Email body is required.", processedAt: FieldValue.serverTimestamp() });
       return;
     }
 
@@ -1484,7 +1532,7 @@ exports.processMailQueue = onDocumentCreated(
       if (!isServerOrigin) {
         const auth = await authorizeClientMail(uid, to);
         if (!auth.ok) {
-          await docRef.update({ status: "error", error: auth.error, processedAt: FieldValue.serverTimestamp() });
+          await settle({ status: "error", error: auth.error, processedAt: FieldValue.serverTimestamp() });
           return;
         }
       }
@@ -1500,18 +1548,18 @@ exports.processMailQueue = onDocumentCreated(
         subject: subject,
         html: htmlBody,
         text: markdownToPlainText(body),
-      });
+      }, { idempotencyKey: `mailQueue/${docRef.id}` });
 
       if (result.error) {
         console.error("Resend API error:", result.error);
-        await docRef.update({ status: "error", error: result.error.message || "Resend error", processedAt: FieldValue.serverTimestamp() });
+        await settle({ status: "error", error: result.error.message || "Resend error", processedAt: FieldValue.serverTimestamp() });
         return;
       }
 
-      await docRef.update({ status: "sent", resendId: result.data?.id || null, processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "sent", resendId: result.data?.id || null, processedAt: FieldValue.serverTimestamp() });
     } catch (err) {
       console.error("processMailQueue error:", err);
-      await docRef.update({ status: "error", error: err.message || "Unknown error", processedAt: FieldValue.serverTimestamp() });
+      await settle({ status: "error", error: err.message || "Unknown error", processedAt: FieldValue.serverTimestamp() });
     }
   }
 );
@@ -1524,3 +1572,6 @@ exports._testHelpers.nextMailRateState = nextMailRateState;
 exports._testHelpers.MAIL_RATE_LIMIT = MAIL_RATE_LIMIT;
 exports._testHelpers.MAIL_RATE_WINDOW_MS = MAIL_RATE_WINDOW_MS;
 exports._testHelpers.MAIL_ORIGIN_SERVER = MAIL_ORIGIN_SERVER;
+exports._testHelpers.decideMailClaim = decideMailClaim;
+exports._testHelpers.MAIL_CLAIM_LEASE_MS = MAIL_CLAIM_LEASE_MS;
+exports._testHelpers.MAIL_RECLAIM_WINDOW_MS = MAIL_RECLAIM_WINDOW_MS;
