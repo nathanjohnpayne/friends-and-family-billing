@@ -306,6 +306,43 @@ describe('ShareView', () => {
     });
 
     // -----------------------------------------------------------------------
+    // 4b. publicShares read denied by the rules (#492)
+    // -----------------------------------------------------------------------
+    describe('when the rules deny the publicShares read', () => {
+        beforeEach(() => {
+            mockDoc.mockReturnValue('doc-ref');
+            mockGetDoc.mockRejectedValue(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
+        });
+
+        it('resolves a valid link through the Cloud Function', async () => {
+            setToken('valid_token');
+            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => sampleShareData });
+
+            render(<ShareView />);
+
+            expect(await screen.findByText("Smith Household's Annual Billing Summary")).toBeInTheDocument();
+            expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({
+                method: 'POST',
+                body: JSON.stringify({ token: 'valid_token' })
+            }));
+            expect(mockUpdateDoc).not.toHaveBeenCalled();
+        });
+
+        it('shows the revoked message and still offers a new link', async () => {
+            setToken('revoked_token');
+            global.fetch = vi.fn().mockResolvedValue({
+                ok: false,
+                json: async () => ({ error: 'This link has been revoked by the account owner.', canRequestLink: true, tokenHash: 'h' })
+            });
+
+            render(<ShareView />);
+
+            expect(await screen.findByText('This link has been revoked by the account owner.')).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Request New Link' })).toBeInTheDocument();
+        });
+    });
+
+    // -----------------------------------------------------------------------
     // 5. Network / unexpected error
     // -----------------------------------------------------------------------
     describe('when getDoc throws an error', () => {

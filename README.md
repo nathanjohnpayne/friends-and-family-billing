@@ -270,7 +270,7 @@ The share-page functions append to a server-only `auditLog` under the Administra
 | `users/{uid}/billingYears/{yearId}/disputes/{id}` | Review Requests, Refund Notices and Charge Notices | Owner; members via Cloud Functions |
 | `users/{uid}/auditLog/{id}` | Server-written audit entries | Owner read; server write |
 | `shareTokens/{sha256}` | Share-link metadata: owner, member, year, scopes, expiry, revocation | Owner |
-| `publicShares/{sha256}` | Cached share-page payload | Get by hash; owner list; guests update access counters only |
+| `publicShares/{sha256}` | Cached share-page payload | Get by hash while the link is live; owner list; guests update access counters only |
 | `publicQrCodes/{uid}_{id}` | Payment-method QR images | Get by ID; owner list and write |
 | `mailQueue/{id}` | Outbound email awaiting `processMailQueue` | Client create (own `uid`, `pending`, fixed field allowlist); owner read |
 
@@ -427,7 +427,7 @@ Shares are computed from each bill's annual total divided by the number of membe
 ## Security
 
 - **Firestore Rules:** Owner-only access to `/users/{userId}` and its subcollections; everything not explicitly allowed is denied
-- **Share Links:** Each link carries a random 256-bit token; the `shareTokens` and `publicShares` documents are keyed by its SHA-256 hash. Anyone can fetch a `publicShares` document by that hash, but only the owner can list them, and guests may update only the access counters
+- **Share Links:** Each link carries a random 256-bit token; the `shareTokens` and `publicShares` documents are keyed by its SHA-256 hash. Anyone can fetch a `publicShares` document by that hash while its `shareTokens` document says the link is neither revoked nor expired, but only the owner can list them, and guests may update only the access counters
 - **Scopes:** Newly generated links grant `summary:read`, `paymentMethods:read`, `usageCharges:read` and `payments:read`. Links minted before `usageCharges:read` or `payments:read` existed keep their original scopes and omit those sections until they are regenerated; `disputes:create` and `disputes:read` are optional, and `refunds:read` is granted only on Refund Notice confirmation links. The Cloud Functions reject revoked, expired or out-of-scope requests
 - **Rate limits:** 10 Review Requests per link per 24 hours, one new-link request per link per 24 hours, and 100 client-sent emails per account per 24 hours
 - **Evidence:** Stored in Firebase Storage under the owner's path; owner-only writes, PDF/PNG/JPEG under 20 MB; members view evidence through a short-lived signed URL

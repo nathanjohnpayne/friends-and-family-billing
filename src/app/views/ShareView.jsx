@@ -198,9 +198,17 @@ export default function ShareView() {
             // fields mirrored from shareTokens, so we can check without reading
             // the owner-only shareTokens collection (which would fail for
             // unauthenticated visitors).
-            const publicDoc = await getDoc(doc(db, 'publicShares', tokenHash));
+            // The rules deny this read unless shareTokens says the link is live
+            // (#492). Treat a denial as a cache miss: the CF then resolves the
+            // link or returns the expired/revoked/invalid message.
+            let publicDoc = null;
+            try {
+                publicDoc = await getDoc(doc(db, 'publicShares', tokenHash));
+            } catch (err) {
+                if (err.code !== 'permission-denied') throw err;
+            }
             let cacheValid = false;
-            if (publicDoc.exists()) {
+            if (publicDoc && publicDoc.exists()) {
                 const cachedData = publicDoc.data();
                 // Legacy publicShares docs created before the validity-field
                 // migration won't have 'revoked' at all. Treat missing validity
@@ -224,7 +232,7 @@ export default function ShareView() {
             // Cloud Function, or a freshly emailed confirm link would hit the cache
             // and render no "Your Refunds" section. Only dedicated refund-confirm
             // links carry refunds:read, so this does not affect normal share links.
-            if (cacheValid && publicDoc.exists() && (publicDoc.data().scopes || []).includes('refunds:read')) {
+            if (cacheValid && (publicDoc.data().scopes || []).includes('refunds:read')) {
                 cacheValid = false;
             }
 

@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 vi.mock('@/lib/firebase.js', () => ({ db: {} }));
 vi.mock('firebase/firestore', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/lib/ShareLinkService.js', () => ({
     createAndPruneShareLink: vi.fn(() => Promise.resolve({ url: 'https://example.com/share?token=test', tokenHash: 'hash', rawToken: 'test' }))
 }));
 
+import { deleteDoc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import ShareLinkDialog from '@/app/components/ShareLinkDialog.jsx';
 
 const baseProps = {
@@ -56,5 +58,56 @@ describe('ShareLinkDialog', () => {
         render(<ShareLinkDialog {...baseProps} />);
         expect(screen.getByText('New Link')).toBeInTheDocument();
         expect(screen.getByText('Manage Links')).toBeInTheDocument();
+    });
+});
+
+describe('ShareLinkDialog revocation cleanup result (#492)', () => {
+    const denied = () => Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
+    const failure = 'Share link revoked, but its cached copy could not be deleted.';
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        getDocs.mockResolvedValue({ docs: [{ id: 'hash-1', data: () => ({ rawToken: 'raw', revoked: false, expiresAt: null }) }] });
+    });
+
+    afterEach(() => {
+        console.error.mockRestore();
+        getDocs.mockImplementation(() => Promise.resolve({ docs: [] }));
+        getDoc.mockImplementation(() => Promise.resolve({ exists: () => false }));
+        deleteDoc.mockReset();
+    });
+
+    /** `cacheRead` is the read that follows a failed delete; opening the tab reads once before it. */
+    async function revoke(cacheRead) {
+        const showToast = vi.fn();
+        render(<ShareLinkDialog {...baseProps} initialTab="manage" showToast={showToast} />);
+        const button = await screen.findByRole('button', { name: 'Revoke' });
+        if (cacheRead) getDoc.mockImplementationOnce(cacheRead);
+        await userEvent.setup().click(button);
+        await waitFor(() => expect(showToast).toHaveBeenCalledTimes(1));
+        expect(setDoc).toHaveBeenCalledWith(undefined, { revoked: true }, { merge: true });
+        return showToast;
+    }
+
+    it('reports a plain revocation when the cached copy is deleted', async () => {
+        deleteDoc.mockResolvedValue();
+        expect(await revoke()).toHaveBeenCalledWith('Share link revoked');
+    });
+
+    it('reports a plain revocation when there was no cached copy to delete', async () => {
+        deleteDoc.mockRejectedValue(denied());
+        expect(await revoke(() => Promise.resolve({ exists: () => false }))).toHaveBeenCalledWith('Share link revoked');
+        expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it('reports the failed cleanup when the cached copy remains', async () => {
+        deleteDoc.mockRejectedValue(new Error('unavailable'));
+        expect(await revoke(() => Promise.resolve({ exists: () => true }))).toHaveBeenCalledWith(failure, { kind: 'failure' });
+    });
+
+    it('reports the failed cleanup when it cannot tell whether the copy remains', async () => {
+        deleteDoc.mockRejectedValue(new Error('unavailable'));
+        expect(await revoke(() => Promise.reject(new Error('unavailable')))).toHaveBeenCalledWith(failure, { kind: 'failure' });
     });
 });

@@ -22,6 +22,28 @@ function formatLastViewed(timestamp) {
 }
 
 /**
+ * Delete a revoked link's cached publicShares doc and say what happened. The rules
+ * already refuse visitors a revoked link's cache (#492), so this is cleanup, not the
+ * safeguard. They also refuse a delete of a doc that does not exist, so a failed
+ * delete is checked with a read before it is reported as a failure.
+ * @param {string} tokenHash
+ * @returns {Promise<'deleted'|'absent'|'failed'>}
+ */
+async function deleteCachedShare(tokenHash) {
+    const ref = doc(db, 'publicShares', tokenHash);
+    try {
+        await deleteDoc(ref);
+        return 'deleted';
+    } catch (deleteErr) {
+        try {
+            if (!(await getDoc(ref)).exists()) return 'absent';
+        } catch (_) { /* cannot tell, so report the failed delete */ }
+        console.error('Failed to delete the cached share of a revoked link:', deleteErr);
+        return 'failed';
+    }
+}
+
+/**
  * @param {{ open: boolean, memberId: number, memberName: string, userId: string, billingYearId: string, yearLabel: string, initialTab?: string, familyMembers?: Array, bills?: Array, payments?: Array, activeYear?: Object, settings?: Object, onClose: function, showToast?: function, onLinkGenerated?: function }} props
  */
 export default function ShareLinkDialog({ getAvailability, open, memberId, memberName, userId, billingYearId, yearLabel, initialTab, familyMembers, bills, payments, creditAdjustments = [], owedAdjustments = [], activeYear, settings, onClose, showToast, onLinkGenerated }) {
@@ -147,8 +169,11 @@ export default function ShareLinkDialog({ getAvailability, open, memberId, membe
     async function handleRevoke(tokenHash) {
         try {
             await setDoc(doc(db, 'shareTokens', tokenHash), { revoked: true }, { merge: true });
-            try { await deleteDoc(doc(db, 'publicShares', tokenHash)); } catch (_) { /* may not exist */ }
-            if (showToast) showToast('Share link revoked');
+            const cleanup = await deleteCachedShare(tokenHash);
+            if (showToast) {
+                if (cleanup === 'failed') showToast('Share link revoked, but its cached copy could not be deleted.', { kind: 'failure' });
+                else showToast('Share link revoked');
+            }
             loadLinks();
         } catch (err) {
             console.error('Failed to revoke:', err);

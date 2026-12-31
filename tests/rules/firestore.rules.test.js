@@ -29,6 +29,7 @@ import {
     where,
     writeBatch,
 } from 'firebase/firestore';
+import { buildShareTokenDoc, computeExpiryDate } from '../../src/lib/share.js';
 
 const RULES_PATH = fileURLToPath(new URL('../../firestore.rules', import.meta.url));
 const ALICE = 'alice';
@@ -153,6 +154,8 @@ describe('shareTokens', () => {
 
 describe('publicShares', () => {
     beforeEach(async () => {
+        await seed(`shareTokens/${TOKEN}`, tokenDoc(ALICE));
+        await seed(`shareTokens/${BOB_TOKEN}`, tokenDoc(BOB));
         await seed(`publicShares/${TOKEN}`, { ownerId: ALICE, memberId: 1, accessCount: 0, paymentMethods: [] });
         await seed(`publicShares/${BOB_TOKEN}`, { ownerId: BOB, memberId: 1, accessCount: 0 });
     });
@@ -197,6 +200,142 @@ describe('publicShares', () => {
 
     it('allows the owner to delete their share (revoke flow)', async () => {
         await assertSucceeds(deleteDoc(doc(asUser(ALICE), 'publicShares', TOKEN)));
+    });
+});
+
+// The cached payload is readable only while the authoritative shareTokens doc says
+// the link is live (#492). The cache mirrors `revoked` and `expiresAt`, but a cache
+// that outlives or is recreated after a lifecycle change still mirrors the old values,
+// so every denial below seeds a cache that claims to be live.
+describe('publicShares link lifecycle (#492)', () => {
+    const HOUR = 60 * 60 * 1000;
+    const inFuture = () => Timestamp.fromMillis(Date.now() + HOUR);
+    const inPast = () => Timestamp.fromMillis(Date.now() - HOUR);
+    const liveCache = { ownerId: ALICE, memberId: 1, memberName: 'Member One', revoked: false, expiresAt: null };
+    const cachePath = `publicShares/${TOKEN}`;
+    const tokenPath = `shareTokens/${TOKEN}`;
+
+    // Guests and signed-in non-owners get the same answer.
+    async function expectVisitors(assertion) {
+        await assertion(getDoc(doc(asGuest(), cachePath)));
+        await assertion(getDoc(doc(asUser(BOB), cachePath)));
+    }
+
+    beforeEach(async () => {
+        await seed(cachePath, liveCache);
+    });
+
+    it.each([
+        ['no expiry (null)', () => null],
+        ['a future expiry', inFuture],
+    ])('lets visitors read the cache of an unrevoked link with %s', async (_name, expiresAt) => {
+        await seed(tokenPath, tokenDoc(ALICE, { expiresAt: expiresAt() }));
+        await expectVisitors(assertSucceeds);
+    });
+
+    it.each([0, 365])('lets visitors read a link stored by the client writers with expiryDays %i', async (days) => {
+        const stored = buildShareTokenDoc(ALICE, 1, 'Member One', '2026', 'raw', computeExpiryDate(days), ['summary:read']);
+        await assertSucceeds(setDoc(doc(asUser(ALICE), tokenPath), { ...stored, createdAt: serverTimestamp() }));
+        await expectVisitors(assertSucceeds);
+    });
+
+    it('lets visitors read a live link whose cache lacks the mirrored fields (InvoicingTab preview link)', async () => {
+        await seed(tokenPath, tokenDoc(ALICE, { expiresAt: inFuture() }));
+        await seed(cachePath, { ownerId: ALICE, memberId: 1 });
+        await expectVisitors(assertSucceeds);
+    });
+
+    it.each([
+        ['live', () => tokenDoc(ALICE)],
+        ['expired', () => tokenDoc(ALICE, { expiresAt: inPast() })],
+        ['revoked', () => tokenDoc(ALICE, { revoked: true })],
+    ])('reports an absent cache of a %s link as a miss, so ShareView asks the resolver', async (_name, token) => {
+        await seed(tokenPath, token());
+        await assertSucceeds(deleteDoc(doc(asUser(ALICE), cachePath)));
+        const snap = await assertSucceeds(getDoc(doc(asGuest(), cachePath)));
+        expect(snap.exists()).toBe(false);
+    });
+
+    it.each([
+        ['expired', () => tokenDoc(ALICE, { expiresAt: inPast() })],
+        ['revoked with no expiry', () => tokenDoc(ALICE, { revoked: true })],
+        ['revoked before its expiry', () => tokenDoc(ALICE, { revoked: true, expiresAt: inFuture() })],
+    ])('denies visitors the remaining cache of a link that is %s', async (_name, token) => {
+        await seed(tokenPath, token());
+        await expectVisitors(assertFails);
+    });
+
+    it('denies visitors a cache that has no token doc', async () => {
+        await expectVisitors(assertFails);
+    });
+
+    it.each([
+        ['revoked is missing', { revoked: undefined }],
+        ['revoked is null', { revoked: null }],
+        ['revoked is a string', { revoked: 'false' }],
+        ['revoked is a number', { revoked: 0 }],
+        ['expiresAt is missing', { expiresAt: undefined }],
+        ['expiresAt is an ISO string in the future', { expiresAt: '2999-01-01T00:00:00.000Z' }],
+        ['expiresAt is a number in the future', { expiresAt: 32503680000000 }],
+        ['expiresAt is false', { expiresAt: false }],
+        ['expiresAt is a map', { expiresAt: { seconds: 32503680000 } }],
+    ])('fails closed for visitors when the token\'s %s', async (_name, fields) => {
+        const token = Object.fromEntries(Object.entries(tokenDoc(ALICE, fields)).filter(([, v]) => v !== undefined));
+        await seed(tokenPath, token);
+        await expectVisitors(assertFails);
+    });
+
+    it('denies the read from the moment the token is revoked, before any cache cleanup', async () => {
+        await seed(tokenPath, tokenDoc(ALICE));
+        await expectVisitors(assertSucceeds);
+        await assertSucceeds(setDoc(doc(asUser(ALICE), tokenPath), { revoked: true }, { merge: true }));
+        await expectVisitors(assertFails);
+    });
+
+    it('denies a cache recreated by a resolver self-heal that validated the token before it was revoked', async () => {
+        await seed(tokenPath, tokenDoc(ALICE));
+        const owner = asUser(ALICE);
+        await assertSucceeds(setDoc(doc(owner, tokenPath), { revoked: true }, { merge: true }));
+        await assertSucceeds(deleteDoc(doc(owner, cachePath)));
+        // resolveShareToken (Admin SDK, so no rules) finishes last with its merge write.
+        await testEnv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), cachePath), liveCache, { merge: true }));
+        await expectVisitors(assertFails);
+    });
+
+    it('denies a cache the owner\'s client writes after another tab revoked the link', async () => {
+        await seed(tokenPath, tokenDoc(ALICE, { revoked: true }));
+        const owner = asUser(ALICE);
+        await assertSucceeds(deleteDoc(doc(owner, cachePath)));
+        await assertSucceeds(setDoc(doc(owner, cachePath), liveCache));
+        await expectVisitors(assertFails);
+    });
+
+    it('denies a cache refreshed after expiry even when it mirrors a later expiry', async () => {
+        await seed(tokenPath, tokenDoc(ALICE, { expiresAt: inPast() }));
+        await assertSucceeds(updateDoc(doc(asUser(ALICE), cachePath), { expiresAt: inFuture(), updatedAt: serverTimestamp() }));
+        await expectVisitors(assertFails);
+    });
+
+    it('keeps the owner\'s reads of expired and revoked links, including in one large transaction (rebuildMemberShareDocs)', async () => {
+        const db = asUser(ALICE);
+        const hashes = Array.from({ length: 25 }, (_, i) => String(i).padStart(64, '0'));
+        for (const [i, hash] of hashes.entries()) {
+            await seed(`shareTokens/${hash}`, tokenDoc(ALICE, i % 2 ? { expiresAt: inPast() } : { revoked: true }));
+            if (i % 3) await seed(`publicShares/${hash}`, liveCache);
+        }
+        await assertSucceeds(runTransaction(db, async (tx) => {
+            for (const hash of hashes) await tx.get(doc(db, 'publicShares', hash));
+            tx.set(doc(db, 'publicShares', hashes[1]), liveCache);
+        }));
+    });
+
+    it('refuses an owner delete of an absent cache but lets the owner see that it is absent (revoke cleanup)', async () => {
+        await seed(tokenPath, tokenDoc(ALICE, { revoked: true }));
+        const ref = doc(asUser(ALICE), cachePath);
+        await assertSucceeds(deleteDoc(ref));
+        await assertFails(deleteDoc(ref));
+        const snap = await assertSucceeds(getDoc(ref));
+        expect(snap.exists()).toBe(false);
     });
 });
 
