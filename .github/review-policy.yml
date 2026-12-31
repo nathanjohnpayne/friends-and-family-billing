@@ -52,6 +52,14 @@ available_reviewers:
 dependabot_reviewer_identities:
   - nathanpayne-deps
 
+# Accounts whose approval must never count as a review. CI needs
+# nathanpayne-robot to have write access, so GitHub counts its approval toward
+# branch protection. The Merge clearance gate fails while an account listed
+# here holds a standing approval. Keep the dash-prefixed list: the gate rejects
+# a non-empty inline value.
+non_reviewer_identities:
+  - nathanpayne-robot
+
 # ---------------------------------------------------------------------------
 # Default External Reviewer
 # ---------------------------------------------------------------------------
