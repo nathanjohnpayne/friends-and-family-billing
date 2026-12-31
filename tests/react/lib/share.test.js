@@ -481,21 +481,16 @@ describe('buildPendingChargesForShare', () => {
 describe('buildShareTokenDoc', () => {
     const scopes = ['summary:read'];
 
-    it('includes rawToken when truthy', () => {
-        const doc = buildShareTokenDoc('uid1', 1, 'Alice', '2026', 'tok123', null, scopes);
-        expect(doc.rawToken).toBe('tok123');
-        expect(doc.ownerId).toBe('uid1');
-        expect(doc.memberId).toBe(1);
-        expect(doc.memberName).toBe('Alice');
-    });
-
-    it('omits rawToken when null (invoice flow)', () => {
-        const doc = buildShareTokenDoc('uid1', 1, 'Alice', '2026', null, null, scopes);
-        expect(doc).not.toHaveProperty('rawToken');
+    it('stores the link metadata and no token field (#464)', () => {
+        const expiresAt = new Date('2027-01-01');
+        expect(buildShareTokenDoc('uid1', 1, 'Alice', '2026', expiresAt, scopes)).toEqual({
+            ownerId: 'uid1', memberId: 1, memberName: 'Alice', billingYearId: '2026', scopes,
+            revoked: false, expiresAt, lastAccessedAt: null, accessCount: 0
+        });
     });
 
     it('sets defaults for revoked, lastAccessedAt, accessCount', () => {
-        const doc = buildShareTokenDoc('uid1', 1, 'Alice', '2026', 'tok', null, scopes);
+        const doc = buildShareTokenDoc('uid1', 1, 'Alice', '2026', null, scopes);
         expect(doc.revoked).toBe(false);
         expect(doc.lastAccessedAt).toBeNull();
         expect(doc.accessCount).toBe(0);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 // Mock Firebase (needed by useDisputes)
 vi.mock('@/lib/firebase.js', () => ({ db: {}, storage: {} }));
@@ -61,6 +61,8 @@ vi.mock('@/app/hooks/useDisputes.js', () => ({
 }));
 
 import { useDisputes } from '@/app/hooks/useDisputes.js';
+import { useBillingData } from '@/app/hooks/useBillingData.js';
+import { queueEmail } from '@/lib/mail.js';
 import { ToastProvider } from '@/app/contexts/ToastContext.jsx';
 import ReviewsTab from '@/app/views/Manage/ReviewsTab.jsx';
 
@@ -137,6 +139,25 @@ describe('ReviewsTab', () => {
         fireEvent.click(screen.getByText('Internet'));
         // Detail dialog should show resolution note textarea
         expect(screen.getByPlaceholderText('Add a resolution note...')).toBeInTheDocument();
+    });
+
+    it('emails a review link created through the billing service (#464)', async () => {
+        const createShareLink = vi.fn(async () => ({ url: 'https://example.com/share?token=fresh' }));
+        const data = useBillingData();
+        useBillingData.mockReturnValue({ ...data, service: { ...data.service, createShareLink } });
+        useDisputes.mockReturnValue({
+            disputes: [{ ...mockDisputes[0], status: 'resolved', resolutionNote: 'Corrected', userReview: { state: 'requested' } }],
+            loading: false, error: null, reload: vi.fn(), updateDispute: vi.fn(), removeEvidence: vi.fn()
+        });
+        renderTab();
+        fireEvent.click(screen.getByRole('button', { name: /All Requests/ }));
+        fireEvent.click(screen.getByText('Internet'));
+        fireEvent.click(screen.getByRole('button', { name: 'Email' }));
+        await waitFor(() => expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({
+            to: 'alice@test.com', body: expect.stringContaining('https://example.com/share?token=fresh')
+        })));
+        expect(createShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 1, billingYearId: '2026' }));
+        useBillingData.mockReturnValue(data);
     });
 
     it('shows empty state when no disputes', () => {

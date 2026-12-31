@@ -198,7 +198,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
             if (!access.canContinue(ticket)) return;
             const scopes = buildShareScopes(true, true);
             const expiresAt = computeExpiryDate(365);
-            const tokenDoc = buildShareTokenDoc(userId, member.id, member.name, billingYearId, rawToken, expiresAt, scopes);
+            const tokenDoc = buildShareTokenDoc(userId, member.id, member.name, billingYearId, expiresAt, scopes);
             // Both writes run in turn with household changes, on the state read at that
             // turn, so the link never keeps a household from before a contact change (#643).
             const created = await service.runShareLinkCreation(billingYearId, async current => {

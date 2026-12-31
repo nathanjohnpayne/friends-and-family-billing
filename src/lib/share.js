@@ -32,17 +32,17 @@ export function buildShareScopes(allowDisputeCreate, allowDisputeRead, allowRefu
  * Build the share token document for Firestore.
  * Does NOT include FieldValue.serverTimestamp() or Timestamp.fromDate() —
  * caller wraps expiresAt and adds createdAt.
+ * The raw token is a credential and is never stored: the document is keyed by its hash (#464).
  * @param {string} userId
  * @param {number} memberId
  * @param {string} memberName
  * @param {string} billingYearId
- * @param {string|null} rawToken - included in doc when truthy (omit for invoice-generated links)
  * @param {Date|null} expiresAt
  * @param {string[]} scopes
  * @returns {Object}
  */
-export function buildShareTokenDoc(userId, memberId, memberName, billingYearId, rawToken, expiresAt, scopes) {
-    const doc = {
+export function buildShareTokenDoc(userId, memberId, memberName, billingYearId, expiresAt, scopes) {
+    return {
         ownerId: userId,
         memberId: memberId,
         billingYearId: billingYearId,
@@ -53,8 +53,6 @@ export function buildShareTokenDoc(userId, memberId, memberName, billingYearId, 
         lastAccessedAt: null,
         accessCount: 0
     };
-    if (rawToken) doc.rawToken = rawToken;
-    return doc;
 }
 
 /**

@@ -1684,3 +1684,267 @@ describe('client and Functions agree on the carried-credit formula (#688)', () =
         assert.ok(remaining > 40, String(remaining));
     });
 });
+
+// ──────────────── Share-link credentials (#464) ───────────────────────
+
+const crypto = require('node:crypto');
+const { requestShareLink, submitDisputeDecision } = require(path.join(FUNCTIONS_DIR, 'index'));
+const { clearRawShareTokens, main: clearRawShareTokensMain } = require('../scripts/clear-raw-share-tokens.cjs');
+
+const RAW_TOKEN = 'ab'.repeat(32);
+const RAW_TOKEN_HASH = crypto.createHash('sha256').update(RAW_TOKEN).digest('hex');
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Documents by path behind the real HTTP handlers, with Firestore mocked at its SDK boundary. */
+function shareBackend(t, tokenFields = {}) {
+    const docs = {
+        ['shareTokens/' + RAW_TOKEN_HASH]: { ownerId: 'owner', memberId: 1, memberName: 'Ada', billingYearId: '2027',
+            scopes: ['summary:read', 'disputes:read'], revoked: false, expiresAt: null, ...tokenFields },
+        'users/owner/billingYears/2027': { label: '2027', familyMembers: [{ id: 1, name: 'Ada', email: 'ada@example.com' }],
+            bills: [{ id: 'b', name: 'Internet', amount: 10, members: [1] }] },
+        'users/owner/billingYears/2027/disputes/d1': { memberId: 1, billName: 'Internet', status: 'resolved', userReview: { state: 'requested' } }
+    };
+    const added = [];
+    const ref = (docPath) => ({
+        path: docPath,
+        get: async () => ({ exists: docPath in docs, data: () => docs[docPath], ref: ref(docPath) }),
+        set: async (data) => { docs[docPath] = { ...docs[docPath], ...data }; },
+        update: async (data) => { docs[docPath] = { ...docs[docPath], ...data }; },
+        collection: (name) => collection(docPath + '/' + name)
+    });
+    const collection = (collectionPath) => ({
+        doc: (id) => ref(collectionPath + '/' + id),
+        add: async (data) => { added.push({ collection: collectionPath, data }); },
+        where() {
+            assert.notEqual(collectionPath, 'shareTokens', 'a stored token must never be looked up by query');
+            return { where: this.where, get: async () => ({ docs: [] }) };
+        }
+    });
+    t.mock.method(getFirestore(), 'collection', collection);
+    t.mock.method(getFirestore(), 'runTransaction', (fn) => fn({
+        get: (docRef) => docRef.get(),
+        update: (docRef, data) => { docs[docRef.path] = { ...docs[docRef.path], ...data }; }
+    }));
+    t.mock.method(getAuth(), 'getUser', async () => ({ email: 'owner@example.com' }));
+    return {
+        token: docs['shareTokens/' + RAW_TOKEN_HASH],
+        currentToken: () => docs['shareTokens/' + RAW_TOKEN_HASH],
+        mail: () => added.filter((a) => a.collection === 'mailQueue').map((a) => a.data),
+        async post(handler, body) {
+            const result = {};
+            await handler({ method: 'POST', headers: {}, body }, {
+                set() {}, status(code) { result.status = code; return this; }, json(data) { result.body = data; return this; }
+            });
+            return result;
+        }
+    };
+}
+
+const DEAD_LINKS = {
+    revoked: () => ({ revoked: true }),
+    expired: () => ({ expiresAt: Timestamp.fromMillis(Date.now() - HOUR_MS) }),
+    'expired, stored as a string': () => ({ expiresAt: new Date(Date.now() - HOUR_MS).toISOString() })
+};
+const LIVE_LINKS = {
+    'no expiry': () => ({}),
+    'a future expiry': () => ({ expiresAt: Timestamp.fromMillis(Date.now() + HOUR_MS) }),
+    'no revoked field': () => ({ revoked: undefined }),
+    'an unparseable expiry': () => ({ expiresAt: 'not a date' })
+};
+
+describe('requestShareLink requires the raw token of a dead link (#464)', () => {
+    for (const [name, fields] of Object.entries(DEAD_LINKS)) {
+        it(`emails the owner once for a link that is ${name}`, async (t) => {
+            const backend = shareBackend(t, fields());
+            const refused = await backend.post(resolveShareToken, { token: RAW_TOKEN });
+            assert.equal(refused.status, 403);
+            assert.deepEqual(Object.keys(refused.body).sort(), ['canRequestLink', 'error']);
+
+            assert.equal((await backend.post(requestShareLink, { token: RAW_TOKEN })).status, 200);
+            assert.equal(backend.mail().length, 1);
+            assert.equal(backend.mail()[0].to, 'owner@example.com');
+            assert.ok(!JSON.stringify(backend.mail()).includes(RAW_TOKEN));
+            assert.ok(backend.currentToken().lastLinkRequestedAt);
+        });
+    }
+
+    it('still limits a dead link to one request per 24 hours', async (t) => {
+        const backend = shareBackend(t, { revoked: true, lastLinkRequestedAt: Timestamp.fromMillis(Date.now() - HOUR_MS) });
+        assert.equal((await backend.post(requestShareLink, { token: RAW_TOKEN })).status, 429);
+        assert.equal(backend.mail().length, 0);
+    });
+
+    for (const [name, body, status] of [
+        ['the hash in the old field', { tokenHash: RAW_TOKEN_HASH }, 400],
+        ['the hash sent as the token', { token: RAW_TOKEN_HASH }, 404],
+        ['the hash beside an unknown token', { token: 'cd'.repeat(32), tokenHash: RAW_TOKEN_HASH }, 404],
+        ['nothing', undefined, 400]
+    ]) {
+        it(`does nothing for ${name}`, async (t) => {
+            const backend = shareBackend(t, { revoked: true });
+            assert.equal((await backend.post(requestShareLink, body)).status, status);
+            assert.equal(backend.mail().length, 0);
+            assert.equal(backend.currentToken(), backend.token, 'the token document must not be written');
+        });
+    }
+
+    for (const [name, fields] of Object.entries(LIVE_LINKS)) {
+        it(`refuses a live link with ${name}, which the resolver serves, without mail or a stamp`, async (t) => {
+            const backend = shareBackend(t, fields());
+            const result = await backend.post(requestShareLink, { token: RAW_TOKEN });
+            assert.equal(result.status, 409);
+            assert.match(result.body.error, /still works/);
+            assert.equal(backend.mail().length, 0);
+            assert.equal(backend.currentToken(), backend.token, 'the token document must not be written');
+            assert.equal((await backend.post(resolveShareToken, { token: RAW_TOKEN, refreshOnly: true })).status, 200);
+        });
+    }
+});
+
+describe('submitDisputeDecision reopened email (#464)', () => {
+    const reject = { token: RAW_TOKEN, disputeId: 'd1', decision: 'reject', note: 'Still wrong' };
+
+    it('links the member back with the token they presented, without looking up stored tokens', async (t) => {
+        const backend = shareBackend(t);
+        assert.equal((await backend.post(submitDisputeDecision, reject)).status, 200);
+        const [toOwner, toMember] = backend.mail();
+        assert.equal(toMember.to, 'ada@example.com');
+        assert.ok(toMember.body.includes('/share?token=' + RAW_TOKEN + ')'));
+        assert.equal(toOwner.to, 'owner@example.com');
+        assert.ok(!toOwner.body.includes(RAW_TOKEN), 'the owner email must not carry the member link');
+    });
+
+    for (const [name, fields] of [...Object.entries(DEAD_LINKS), ['missing disputes:read', () => ({ scopes: ['summary:read'] })]]) {
+        it(`sends nothing for a token that is ${name}`, async (t) => {
+            const backend = shareBackend(t, fields());
+            assert.equal((await backend.post(submitDisputeDecision, reject)).status, 403);
+            assert.equal(backend.mail().length, 0);
+        });
+    }
+});
+
+/** shareTokens as the cleanup script sees it: ordered, paged, and updated one field at a time. */
+function fakeShareTokens(initial, { beforeUpdate = () => {} } = {}) {
+    const docs = new Map(Object.entries(structuredClone(initial)));
+    const reads = [];
+    const updates = [];
+    const query = (state) => ({
+        orderBy: () => query(state),
+        select: (...fields) => query({ ...state, fields }),
+        limit: (limit) => query({ ...state, limit }),
+        startAfter: (snap) => query({ ...state, after: snap.id }),
+        get: async () => {
+            reads.push(state);
+            const ids = [...docs.keys()].sort().filter((id) => !state.after || id > state.after).slice(0, state.limit);
+            return { docs: ids.map((id) => {
+                const stored = docs.get(id);
+                const data = Object.fromEntries(state.fields.filter((f) => f in stored).map((f) => [f, stored[f]]));
+                return { id, data: () => data, ref: { update: async (fields) => {
+                    beforeUpdate(id, docs);
+                    if (!docs.has(id)) throw Object.assign(new Error('No document to update: shareTokens/' + id), { code: 5 });
+                    updates.push(id);
+                    for (const [key, value] of Object.entries(fields)) {
+                        assert.ok(value.isEqual(FieldValue.delete()), 'the script may only delete fields');
+                        delete docs.get(id)[key];
+                    }
+                } } };
+            }) };
+        }
+    });
+    return { docs, reads, updates, db: { collection: (name) => { assert.equal(name, 'shareTokens'); return query({}); } } };
+}
+
+describe('clear-raw-share-tokens script (#464)', () => {
+    const id = (n) => crypto.createHash('sha256').update(String(n)).digest('hex');
+    const seed = (count) => Object.fromEntries(Array.from({ length: count }, (_, n) => [id(n), {
+        ownerId: 'owner', memberId: n, scopes: ['summary:read'], revoked: n % 2 === 0, expiresAt: null,
+        ...(n % 3 ? { rawToken: 'raw-' + id('raw' + n) } : {})
+    }]));
+    const without = (docs) => Object.fromEntries(Object.entries(docs).map(([key, { rawToken: _rawToken, ...rest }]) => [key, rest]));
+
+    async function run(argv, fake) {
+        const out = [];
+        const projects = [];
+        const code = await clearRawShareTokensMain(argv, {
+            connect: (project) => { projects.push(project); return fake.db; },
+            log: (line) => out.push(line), logError: (line) => out.push(line)
+        });
+        return { code, projects, text: out.join('\n') };
+    }
+
+    it('reads everything and writes nothing by default', async () => {
+        const docs = seed(9);
+        const fake = fakeShareTokens(docs);
+        const result = await run(['--project', 'demo-x'], fake);
+        assert.equal(result.code, 0);
+        assert.deepEqual(result.projects, ['demo-x']);
+        assert.match(result.text, /Project: demo-x/);
+        assert.match(result.text, /dry run/);
+        assert.match(result.text, /Documents read: 9\nWith a stored raw token: 6/);
+        assert.deepEqual(fake.updates, []);
+        assert.deepEqual(Object.fromEntries(fake.docs), docs);
+    });
+
+    it('clears only rawToken across pages, and a second run finds nothing', async () => {
+        for (const count of [0, 3, 4, 9]) { // empty, partial page, exactly one page, several pages
+            const docs = seed(count);
+            const fake = fakeShareTokens(docs);
+            const first = await clearRawShareTokens(fake.db, { apply: true, pageSize: 4 });
+            const stored = Object.values(docs).filter((d) => d.rawToken).length;
+            assert.deepEqual(first, { scanned: count, found: stored, cleared: stored, gone: 0 });
+            assert.deepEqual(Object.fromEntries(fake.docs), without(docs));
+            const second = await clearRawShareTokens(fake.db, { apply: true, pageSize: 4 });
+            assert.deepEqual(second, { scanned: count, found: 0, cleared: 0, gone: 0 });
+        }
+    });
+
+    it('handles more documents than its own page size', async () => {
+        const fake = fakeShareTokens(seed(450));
+        const result = await clearRawShareTokens(fake.db, { apply: true });
+        assert.equal(result.scanned, 450);
+        assert.equal(result.cleared, 300);
+        assert.ok(fake.reads.length > 1);
+        assert.ok([...fake.docs.values()].every((d) => !('rawToken' in d)));
+    });
+
+    it('clears a present but empty field, which is still a stored field', async () => {
+        const fake = fakeShareTokens({ [id(1)]: { rawToken: null }, [id(2)]: { rawToken: '' } });
+        assert.equal((await clearRawShareTokens(fake.db, { apply: true })).cleared, 2);
+    });
+
+    it('does not bring back a document deleted while it runs, and finishes the rest', async () => {
+        const docs = seed(9);
+        const victim = Object.keys(docs).filter((key) => docs[key].rawToken).sort()[0];
+        const fake = fakeShareTokens(docs, { beforeUpdate: (key, live) => { if (key === victim) live.delete(victim); } });
+        const result = await run(['--project', 'demo-x', '--apply'], fake);
+        assert.equal(result.code, 0);
+        assert.match(result.text, /Cleared: 5\nDeleted by someone else meanwhile: 1/);
+        assert.equal(fake.docs.has(victim), false);
+        assert.equal(fake.docs.size, 8);
+    });
+
+    it('exits non-zero on a failure and never prints a token or a hash', async () => {
+        const docs = seed(9);
+        const fake = fakeShareTokens(docs, { beforeUpdate: (key, live) => {
+            throw Object.assign(new Error('7 PERMISSION_DENIED: shareTokens/' + key + ' ' + live.get(key).rawToken), { code: 7 });
+        } });
+        const result = await run(['--project', 'demo-x', '--apply'], fake);
+        assert.equal(result.code, 1);
+        assert.match(result.text, /Cleared: 0/);
+        assert.match(result.text, /PERMISSION_DENIED/);
+        for (const [key, data] of Object.entries(docs)) {
+            assert.ok(!result.text.includes(key));
+            if (data.rawToken) assert.ok(!result.text.includes(data.rawToken));
+        }
+    });
+
+    it('requires an explicit project and rejects anything it does not know', async () => {
+        for (const argv of [[], ['--apply'], ['--project'], ['--project', '--apply'], ['--project', 'demo-x', '--aply'], ['demo-x']]) {
+            const fake = fakeShareTokens(seed(3));
+            const result = await run(argv, fake);
+            assert.equal(result.code, 2, argv.join(' '));
+            assert.match(result.text, /Usage:/);
+            assert.deepEqual(result.projects, []);
+        }
+    });
+});

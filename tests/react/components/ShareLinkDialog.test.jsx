@@ -61,6 +61,31 @@ describe('ShareLinkDialog', () => {
     });
 });
 
+describe('ShareLinkDialog manage tab without stored raw tokens (#464)', () => {
+    const past = { toDate: () => new Date('2020-01-01') };
+    const link = (id, data) => ({ id, data: () => ({ revoked: false, expiresAt: null, ...data }) });
+
+    beforeEach(() => vi.clearAllMocks());
+    afterEach(() => getDocs.mockImplementation(() => Promise.resolve({ docs: [] })));
+
+    it('offers Revoke for every active link and for no other', async () => {
+        getDocs.mockResolvedValue({ docs: [link('new', {}), link('legacy', { rawToken: 'stored-raw' }),
+            link('revoked', { revoked: true, rawToken: 'stored-raw' }), link('expired', { expiresAt: past })] });
+        render(<ShareLinkDialog {...baseProps} initialTab="manage" />);
+        expect(await screen.findAllByRole('button', { name: 'Revoke' })).toHaveLength(2);
+        expect(screen.getAllByText('active')).toHaveLength(2);
+    });
+
+    it('shows no URL or Copy, even for a link that still stores its raw token, and says what to do instead', async () => {
+        getDocs.mockResolvedValue({ docs: [link('legacy', { rawToken: 'stored-raw' })] });
+        const { baseElement } = render(<ShareLinkDialog {...baseProps} initialTab="manage" />);
+        expect(await screen.findByText(/To share again, create a new link/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
+        expect(baseElement.innerHTML).not.toContain('stored-raw');
+        expect(baseElement.innerHTML).not.toContain('/share?token=');
+    });
+});
+
 describe('ShareLinkDialog revocation cleanup result (#492)', () => {
     const denied = () => Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
     const failure = 'Share link revoked, but its cached copy could not be deleted.';
@@ -68,7 +93,7 @@ describe('ShareLinkDialog revocation cleanup result (#492)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.spyOn(console, 'error').mockImplementation(() => {});
-        getDocs.mockResolvedValue({ docs: [{ id: 'hash-1', data: () => ({ rawToken: 'raw', revoked: false, expiresAt: null }) }] });
+        getDocs.mockResolvedValue({ docs: [{ id: 'hash-1', data: () => ({ revoked: false, expiresAt: null }) }] });
     });
 
     afterEach(() => {

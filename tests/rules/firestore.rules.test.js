@@ -54,7 +54,6 @@ const tokenDoc = (ownerId, extra = {}) => ({
     billingYearId: '2026',
     scopes: ['summary:read', 'disputes:create', 'disputes:read'],
     revoked: false,
-    rawToken: 'raw',
     expiresAt: null,
     ...extra,
 });
@@ -97,6 +96,11 @@ describe('shareTokens', () => {
     });
 
     it('allows the owner to revoke with a merge set of revoked: true (ShareLinkDialog)', async () => {
+        await assertSucceeds(setDoc(doc(asUser(ALICE), 'shareTokens', TOKEN), { revoked: true }, { merge: true }));
+    });
+
+    it('allows the owner to revoke a link that still stores a raw token from before #464', async () => {
+        await seed(`shareTokens/${TOKEN}`, tokenDoc(ALICE, { rawToken: 'raw' }));
         await assertSucceeds(setDoc(doc(asUser(ALICE), 'shareTokens', TOKEN), { revoked: true }, { merge: true }));
     });
 
@@ -234,7 +238,7 @@ describe('publicShares link lifecycle (#492)', () => {
     });
 
     it.each([0, 365])('lets visitors read a link stored by the client writers with expiryDays %i', async (days) => {
-        const stored = buildShareTokenDoc(ALICE, 1, 'Member One', '2026', 'raw', computeExpiryDate(days), ['summary:read']);
+        const stored = buildShareTokenDoc(ALICE, 1, 'Member One', '2026', computeExpiryDate(days), ['summary:read']);
         await assertSucceeds(setDoc(doc(asUser(ALICE), tokenPath), { ...stored, createdAt: serverTimestamp() }));
         await expectVisitors(assertSucceeds);
     });

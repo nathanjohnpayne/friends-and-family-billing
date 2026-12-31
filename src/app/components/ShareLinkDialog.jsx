@@ -8,7 +8,7 @@
 import { useState, useEffect } from 'react';
 import { doc, setDoc, getDoc, getDocs, collection, query, where, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.js';
-import { buildShareScopes, buildShareUrl, isShareTokenStale } from '../../lib/share.js';
+import { buildShareScopes, isShareTokenStale } from '../../lib/share.js';
 import { createAndPruneShareLink } from '../../lib/ShareLinkService.js';
 import Dialog from './Dialog.jsx';
 import FinancialUnavailable from './FinancialUnavailable.jsx';
@@ -96,13 +96,10 @@ export default function ShareLinkDialog({ getAvailability, createShareLink = cre
                 const createdAt = data.createdAt && data.createdAt.toDate
                     ? data.createdAt.toDate().toLocaleDateString()
                     : '';
-                const url = data.rawToken ? buildShareUrl(window.location.origin, data.rawToken) : '';
                 return {
                     id: d.id,
-                    ...data,
                     status,
                     createdAt,
-                    url,
                     accessCount: data.accessCount || 0,
                     lastAccessedAt: data.lastAccessedAt || null,
                 };
@@ -182,7 +179,7 @@ export default function ShareLinkDialog({ getAvailability, createShareLink = cre
         }
     }
 
-    /** Recheck live availability even for an existing URL already displayed in Manage Links. */
+    /** Recheck live availability even for a generated URL that is already displayed. */
     function handleCopy(url, id) {
         if (access.begin() === null) return;
         navigator.clipboard.writeText(url).then(() => setCopied(id));
@@ -266,6 +263,8 @@ export default function ShareLinkDialog({ getAvailability, createShareLink = cre
                     ) : links.length === 0 ? (
                         <p className="link-manager-empty">No share links generated yet for this member.</p>
                     ) : (
+                        <>
+                        <p className="link-manager-hint">Existing links can&rsquo;t be copied. To share again, create a new link.</p>
                         <div className="share-link-list">
                             {links.map(link => (
                                 <div key={link.id} className="share-link-item">
@@ -274,27 +273,22 @@ export default function ShareLinkDialog({ getAvailability, createShareLink = cre
                                         <span className="share-link-date">{link.createdAt}</span>
                                         <span className={'share-link-status share-link-status--' + link.status}>{link.status}</span>
                                     </div>
-                                    {link.url && (
-                                        <div className="share-link-url-row">
-                                            <span className="share-link-url share-link-url-truncated">{link.url}</span>
-                                            {access.available && <button className="btn btn-sm btn-tertiary" onClick={() => handleCopy(link.url, link.id)}>
-                                                {copied === link.id ? 'Copied!' : 'Copy'}
-                                            </button>}
-                                            {link.status === 'active' && (
-                                                <button className="btn btn-sm btn-tertiary" style={{ color: 'var(--color-danger)' }} onClick={() => handleRevoke(link.id)}>
-                                                    Revoke
-                                                </button>
-                                            )}
-                                        </div>
-                                    )}
-                                    <div className="share-link-meta">
-                                        {link.accessCount > 0
-                                            ? link.accessCount + ' view' + (link.accessCount !== 1 ? 's' : '') + ', last ' + formatLastViewed(link.lastAccessedAt)
-                                            : 'Never viewed'}
+                                    <div className="share-link-footer-row">
+                                        <span className="share-link-meta">
+                                            {link.accessCount > 0
+                                                ? link.accessCount + ' view' + (link.accessCount !== 1 ? 's' : '') + ', last ' + formatLastViewed(link.lastAccessedAt)
+                                                : 'Never viewed'}
+                                        </span>
+                                        {link.status === 'active' && (
+                                            <button className="btn btn-sm btn-tertiary" style={{ color: 'var(--color-danger)' }} onClick={() => handleRevoke(link.id)}>
+                                                Revoke
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                             ))}
                         </div>
+                        </>
                     )}
                 </div>
             )}

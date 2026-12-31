@@ -4,49 +4,14 @@
  */
 import { useState, useEffect, useRef } from 'react';
 import { getDownloadURL, ref } from 'firebase/storage';
-import { collection, query, where, getDocs } from 'firebase/firestore';
-import { db, storage } from '../../lib/firebase.js';
+import { storage } from '../../lib/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { queueEmail } from '../../lib/mail.js';
-import { buildShareUrl } from '../../lib/share.js';
 import { DISPUTE_STATUS_LABELS } from '../../lib/constants.js';
 import { disputeStatusClass, formatFileSize } from '../../lib/formatting.js';
 import { openSmsComposer } from '../../lib/sms.js';
 import ConfirmDialog from './ConfirmDialog.jsx';
 import Dialog from './Dialog.jsx';
-
-/**
- * Look up an active share token with disputes:read scope for a member in a billing year.
- * Returns the share page URL or null.
- */
-async function findMemberShareUrl(ownerId, billingYearId, memberId) {
-    try {
-        const q = query(
-            collection(db, 'shareTokens'),
-            where('ownerId', '==', ownerId),
-            where('memberId', '==', memberId),
-            where('revoked', '==', false)
-        );
-        const snap = await getDocs(q);
-        const now = new Date();
-        for (const doc of snap.docs) {
-            const data = doc.data();
-            if (!data.rawToken) continue;
-            if (data.billingYearId !== billingYearId) continue;
-            const scopes = data.scopes || [];
-            if (!scopes.includes('disputes:read')) continue;
-            if (data.expiresAt) {
-                const expiry = data.expiresAt.toDate ? data.expiresAt.toDate() : new Date(data.expiresAt);
-                if (expiry < now) continue;
-            }
-            return buildShareUrl(window.location.origin, data.rawToken);
-        }
-        return null;
-    } catch (err) {
-        console.error('findMemberShareUrl failed:', err);
-        return null;
-    }
-}
 
 function isTerminal(status) {
     return status === 'resolved' || status === 'rejected';
@@ -100,9 +65,11 @@ function formatDate(ts) {
 }
 
 /**
- * @param {{ open: boolean, dispute: Object, onUpdate: function, onStatusChange: function, onUploadEvidence: function, onRemoveEvidence: function, onClose: function, showToast?: function, familyMembers?: Array, activeYear?: Object }} props
+ * createShareLink is the billing service's, which takes turns with household changes and
+ * refuses a household on a financial hold (#643).
+ * @param {{ createShareLink: function, open: boolean, dispute: Object, onUpdate: function, onStatusChange: function, onUploadEvidence: function, onRemoveEvidence: function, onClose: function, showToast?: function, familyMembers?: Array, activeYear?: Object }} props
  */
-export default function DisputeDetailDialog({ open, dispute, onUpdate, onStatusChange, onUploadEvidence, onRemoveEvidence, onClose, showToast, familyMembers, activeYear }) {
+export default function DisputeDetailDialog({ createShareLink, open, dispute, onUpdate, onStatusChange, onUploadEvidence, onRemoveEvidence, onClose, showToast, familyMembers, activeYear }) {
     const { user } = useAuth();
     const [resolutionNote, setResolutionNote] = useState('');
     const [actionConfirm, setActionConfirm] = useState(null);
@@ -135,6 +102,27 @@ export default function DisputeDetailDialog({ open, dispute, onUpdate, onStatusC
         setActionConfirm(newStatus);
     }
 
+    /**
+     * Create the link for an email that asks the member to approve or reject. Existing
+     * links are stored only as hashes (#464), so none of them can be sent again.
+     * @returns {Promise<string|null>} null when no link can be created; the email is then
+     *   sent with its fallback text.
+     */
+    async function createReviewUrl(member) {
+        try {
+            const { url } = await createShareLink({
+                userId: user.uid,
+                memberId: member.id,
+                memberName: member.name,
+                billingYearId: activeYear.id,
+            });
+            return url;
+        } catch (err) {
+            console.error('Failed to create a share link for the review email:', err);
+            return null;
+        }
+    }
+
     async function doAction(newStatus) {
         const fields = { status: newStatus, resolutionNote: resolutionNote.trim() };
         if (newStatus === 'resolved') fields.resolvedAt = new Date().toISOString();
@@ -150,12 +138,12 @@ export default function DisputeDetailDialog({ open, dispute, onUpdate, onStatusC
             const yearLabel = activeYear ? (activeYear.label || activeYear.id) : '';
             const reviewRequested = dispute.userReview && dispute.userReview.state === 'requested';
             const terminal = isTerminal(newStatus);
-            // Async IIFE so share-token lookup + email send don't block dialog close
+            // Async IIFE so link creation + email send don't block dialog close
             (async () => {
                 try {
                     let shareUrl = null;
                     if (terminal && reviewRequested && user && activeYear) {
-                        shareUrl = await findMemberShareUrl(user.uid, activeYear.id, dispute.memberId);
+                        shareUrl = await createReviewUrl(notifyMember);
                     }
                     const { subject: nSubject, body: nBody } = buildMemberNotificationEmail(dispute, notifyMember, statusWord, resolutionNote.trim(), yearLabel, reviewRequested, shareUrl);
                     await queueEmail({ to: notifyMember.email, subject: nSubject, body: nBody, uid: user ? user.uid : '' });
@@ -341,11 +329,11 @@ export default function DisputeDetailDialog({ open, dispute, onUpdate, onStatusC
                 const notifiedAt = dispute.resolutionNotificationSentAt;
                 const notifiedDate = notifiedAt ? new Date(notifiedAt).toLocaleDateString() : null;
 
-                // Build email content with share URL lookup at send time
+                // Build email content, creating the share link at send time
                 async function buildAndSendResolutionEmail() {
                     let shareUrl = null;
                     if (reviewRequested && user && activeYear) {
-                        shareUrl = await findMemberShareUrl(user.uid, activeYear.id, dispute.memberId);
+                        shareUrl = await createReviewUrl(member);
                     }
                     const { subject, body } = buildMemberNotificationEmail(dispute, member || {}, statusWord, dispute.resolutionNote, yearLabel, reviewRequested, shareUrl);
                     return { subject, body };

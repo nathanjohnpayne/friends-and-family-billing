@@ -101,35 +101,18 @@ async function getMemberContact(ownerId, billingYearId, memberId) {
 }
 
 /**
- * Find an active share token with disputes:read scope for a specific billing year + member.
- * Returns the rawToken string if found, null otherwise.
+ * Why a share link is refused, or null while it is live. Every endpoint decides
+ * with this, so a visitor told that a link is revoked or expired is never refused
+ * a new-link request because the link counts as live. A missing `revoked` or an
+ * unparseable `expiresAt` counts as live.
  */
-async function findActiveDisputeShareToken(ownerId, billingYearId, memberId) {
-  try {
-    const snap = await db
-      .collection("shareTokens")
-      .where("ownerId", "==", ownerId)
-      .where("memberId", "==", memberId)
-      .where("revoked", "==", false)
-      .get();
-    const now = new Date();
-    for (const doc of snap.docs) {
-      const data = doc.data();
-      if (!data.rawToken) continue;
-      if (data.billingYearId !== billingYearId) continue;
-      const scopes = data.scopes || [];
-      if (!scopes.includes("disputes:read")) continue;
-      if (data.expiresAt) {
-        const expiry = data.expiresAt.toDate ? data.expiresAt.toDate() : new Date(data.expiresAt);
-        if (expiry < now) continue;
-      }
-      return data.rawToken;
-    }
-    return null;
-  } catch (err) {
-    console.error("findActiveDisputeShareToken failed:", err);
-    return null;
+function shareLinkRefusal(tokenData) {
+  if (tokenData.revoked) return "This link has been revoked by the account owner.";
+  if (tokenData.expiresAt) {
+    const expiry = tokenData.expiresAt.toDate ? tokenData.expiresAt.toDate() : new Date(tokenData.expiresAt);
+    if (expiry < new Date()) return "This link has expired.";
   }
+  return null;
 }
 
 exports.resolveShareToken = onRequest({ region: "us-central1" }, async (req, res) => {
@@ -162,17 +145,10 @@ exports.resolveShareToken = onRequest({ region: "us-central1" }, async (req, res
 
     const tokenData = tokenDoc.data();
 
-    if (tokenData.revoked) {
-      res.status(403).json({ error: "This link has been revoked by the account owner.", canRequestLink: true, tokenHash: hash });
+    const refusal = shareLinkRefusal(tokenData);
+    if (refusal) {
+      res.status(403).json({ error: refusal, canRequestLink: true });
       return;
-    }
-
-    if (tokenData.expiresAt) {
-      const expiry = tokenData.expiresAt.toDate ? tokenData.expiresAt.toDate() : new Date(tokenData.expiresAt);
-      if (expiry < new Date()) {
-        res.status(403).json({ error: "This link has expired.", canRequestLink: true, tokenHash: hash });
-        return;
-      }
     }
 
     const yearDoc = await db
@@ -537,8 +513,8 @@ exports._testHelpers = {
 
 /**
  * requestShareLink — allows a member visiting an expired/revoked link to
- * request the admin generate a new one. Rate-limited to 1 request per
- * tokenHash per 24 hours.
+ * request the admin generate a new one. Requires the raw token (its hash is not
+ * a secret) and refuses a live link. Rate-limited to 1 request per link per 24 hours.
  */
 exports.requestShareLink = onRequest({ region: "us-central1" }, async (req, res) => {
   setCors(req, res);
@@ -553,23 +529,28 @@ exports.requestShareLink = onRequest({ region: "us-central1" }, async (req, res)
     return;
   }
 
-  const { tokenHash } = req.body || {};
-  if (!tokenHash || typeof tokenHash !== "string" || tokenHash.length < 32) {
-    res.status(400).json({ error: "Invalid request." });
+  const { token } = req.body || {};
+  const tokenCheck = validateToken(token);
+  if (!tokenCheck.valid) {
+    res.status(tokenCheck.status).json({ error: tokenCheck.error });
     return;
   }
 
   try {
-    const tokenRef = db.collection("shareTokens").doc(tokenHash);
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    const tokenRef = db.collection("shareTokens").doc(hash);
 
-    // Rate limit: 1 request per tokenHash per 24 hours. The check and the
+    // Rate limit: 1 request per link per 24 hours. The checks and the
     // lastLinkRequestedAt stamp run in one transaction so concurrent requests
-    // cannot both pass the check.
+    // cannot both pass them.
     const outcome = await db.runTransaction(async (tx) => {
       const tokenDoc = await tx.get(tokenRef);
       if (!tokenDoc.exists) return { status: 404, error: "Link not found." };
 
       const data = tokenDoc.data();
+      if (!shareLinkRefusal(data)) {
+        return { status: 409, error: "This link still works. Open it again to see your summary." };
+      }
       if (data.lastLinkRequestedAt) {
         const lastRequested = data.lastLinkRequestedAt.toDate
           ? data.lastLinkRequestedAt.toDate()
@@ -619,15 +600,9 @@ async function resolveAndValidateToken(token, requiredScope) {
 
   const tokenData = tokenDoc.data();
 
-  if (tokenData.revoked) {
-    return { ok: false, status: 403, error: "This link has been revoked by the account owner." };
-  }
-
-  if (tokenData.expiresAt) {
-    const expiry = tokenData.expiresAt.toDate ? tokenData.expiresAt.toDate() : new Date(tokenData.expiresAt);
-    if (expiry < new Date()) {
-      return { ok: false, status: 403, error: "This link has expired." };
-    }
+  const refusal = shareLinkRefusal(tokenData);
+  if (refusal) {
+    return { ok: false, status: 403, error: refusal };
   }
 
   const scopes = tokenData.scopes || [];
@@ -1002,12 +977,9 @@ exports.submitDisputeDecision = onRequest({ region: "us-central1" }, async (req,
           let nBody = "Hi " + memberInfo.name + ",\n\n";
           nBody += "You rejected the proposed resolution for **" + disputeData.billName + "**, so it has been reopened for further review.\n\n";
           nBody += "**Your note:** " + note.trim() + "\n\n";
-          const rawToken = await findActiveDisputeShareToken(tokenData.ownerId, tokenData.billingYearId, tokenData.memberId);
-          if (rawToken) {
-            nBody += "[View your billing summary](" + APP_ORIGIN + "/share?token=" + rawToken + ")\n\n";
-          } else {
-            nBody += "Use your existing billing share link or contact the account owner.\n\n";
-          }
+          // The token this member just presented: checked above as live, with
+          // disputes:read, for this owner, year and member.
+          nBody += "[View your billing summary](" + APP_ORIGIN + "/share?token=" + token + ")\n\n";
           nBody += "The account owner will follow up with you.";
           await queueEmailFromFunction(memberInfo.email, nSubject, nBody, tokenData.ownerId);
         }

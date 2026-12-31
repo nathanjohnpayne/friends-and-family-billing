@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -305,7 +305,7 @@ describe('household integrity consumer contract', () => {
     it('keeps held link listing and revocation available without a copy entry point', async () => {
         const user = userEvent.setup();
         control.held.add(1);
-        getDocs.mockResolvedValueOnce({ docs: [{ id: 'existing', data: () => ({ rawToken: 'existing-token' }) }] });
+        getDocs.mockResolvedValueOnce({ docs: [{ id: 'existing', data: () => ({ revoked: false, expiresAt: null }) }] });
         render(<ShareLinkDialog {...dialogProps} initialTab="manage" />);
         await screen.findByRole('button', { name: 'Revoke' });
         expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
@@ -313,6 +313,16 @@ describe('household integrity consumer contract', () => {
         expect(setDoc).toHaveBeenCalledWith('shareTokens/existing', { revoked: true }, { merge: true });
         expect(deleteDoc).toHaveBeenCalledWith('publicShares/existing');
         expect(createAndPruneShareLink).not.toHaveBeenCalled();
+    });
+
+    it('creates the invoice preview link without storing its raw token (#464)', async () => {
+        const user = userEvent.setup();
+        mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        await user.click(screen.getByRole('button', { name: 'Generate share link' }));
+        await waitFor(() => expect(setDoc).toHaveBeenCalledWith('publicShares/synthetic-hash', expect.anything()));
+        expect(setDoc).toHaveBeenCalledWith('shareTokens/synthetic-hash', expect.objectContaining({ memberId: 1, billingYearId: '2026', revoked: false }));
+        expect(JSON.stringify(setDoc.mock.calls)).not.toContain('synthetic-token');
     });
 
     it('withholds a held invoice preview and copy/send entry points but allows selecting a valid sibling', async () => {

@@ -8,18 +8,8 @@ vi.mock('firebase/storage', () => ({
     getDownloadURL: vi.fn(),
     ref: vi.fn()
 }));
-const mockGetDocs = vi.fn(() => Promise.resolve({ docs: [] }));
-vi.mock('firebase/firestore', () => ({
-    collection: vi.fn(),
-    query: vi.fn(),
-    where: vi.fn(),
-    getDocs: (...args) => mockGetDocs(...args)
-}));
 vi.mock('../../../src/lib/sms.js', () => ({
     openSmsComposer: vi.fn()
-}));
-vi.mock('@/lib/share.js', () => ({
-    buildShareUrl: vi.fn((origin, token) => origin + '/share.html?token=' + token)
 }));
 vi.mock('@/app/contexts/AuthContext.jsx', () => ({
     useAuth: vi.fn(() => ({ user: { uid: 'test-user' } }))
@@ -27,7 +17,10 @@ vi.mock('@/app/contexts/AuthContext.jsx', () => ({
 const mockQueueEmail = vi.fn(() => Promise.resolve({ id: 'test' }));
 vi.mock('@/lib/mail.js', () => ({ queueEmail: (...args) => mockQueueEmail(...args) }));
 
+const mockCreateShareLink = vi.fn();
+
 const defaultProps = {
+    createShareLink: mockCreateShareLink,
     open: true,
     dispute: {
         id: 'disp1',
@@ -59,6 +52,7 @@ function renderDialog(overrides = {}) {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateShareLink.mockReset().mockResolvedValue({ url: 'https://example.com/share?token=fresh', tokenHash: 'hash', rawToken: 'fresh' });
     defaultProps.onUpdate.mockResolvedValue();
     defaultProps.onStatusChange.mockResolvedValue();
     defaultProps.onUploadEvidence.mockResolvedValue();
@@ -566,73 +560,71 @@ describe('DisputeDetailDialog', () => {
         });
     });
 
-    describe('share-link CTA in notification emails (issue #136)', () => {
-        it('includes share link in CTA when userReview is requested and token exists', async () => {
-            // Mock getDocs to return an active share token
-            mockGetDocs.mockResolvedValueOnce({
-                docs: [{
-                    data: () => ({
-                        rawToken: 'abc123token',
-                        billingYearId: 'y2024',
-                        scopes: ['disputes:read'],
-                        revoked: false,
-                        expiresAt: null
-                    })
-                }]
-            });
+    describe('share-link CTA in notification emails (issue #136, #464)', () => {
+        const requested = { evidence: [], userReview: { state: 'requested' } };
+        const minted = { userId: 'test-user', memberId: 'mem1', memberName: 'Alice', billingYearId: 'y2024' };
 
+        async function act(action) {
             const user = userEvent.setup();
-            renderDialog({
-                dispute: {
-                    status: 'open',
-                    resolutionNote: '',
-                    evidence: [],
-                    userReview: { state: 'requested' }
-                }
-            });
+            await user.type(screen.getByPlaceholderText('Add a resolution note...'), 'Fixed');
+            await user.click(screen.getByRole('button', { name: action }));
+            const buttons = await screen.findAllByRole('button', { name: action });
+            await user.click(buttons[buttons.length - 1]);
+        }
+        async function sentBody() {
+            await waitFor(() => expect(mockQueueEmail).toHaveBeenCalledTimes(1));
+            return mockQueueEmail.mock.calls[0][0].body;
+        }
 
-            const noteInput = screen.getByPlaceholderText('Add a resolution note...');
-            await user.type(noteInput, 'Fixed');
-            await user.click(screen.getAllByRole('button', { name: 'Resolve' })[0]);
-            await waitFor(() => expect(screen.getByText(/Mark this dispute as resolved/)).toBeInTheDocument());
-            const confirmBtns = screen.getAllByRole('button', { name: 'Resolve' });
-            await user.click(confirmBtns[confirmBtns.length - 1]);
-
-            await waitFor(() => {
-                expect(mockQueueEmail).toHaveBeenCalled();
-                const call = mockQueueEmail.mock.calls[0][0];
-                expect(call.body).toContain('[Review & Respond]');
-                expect(call.body).toContain('abc123token');
-            });
+        it.each(['Resolve', 'Reject'])('creates a fresh link with the default scopes and expiry on %s', async (action) => {
+            renderDialog({ dispute: { status: 'open', ...requested } });
+            await act(action);
+            expect(await sentBody()).toContain('[Review & Respond](https://example.com/share?token=fresh)');
+            // Exactly these options: scopes and expiry are left to the service defaults.
+            expect(mockCreateShareLink.mock.calls).toEqual([[minted]]);
         });
 
-        it('uses fallback text when no share token exists', async () => {
-            // Mock getDocs to return empty (no tokens)
-            mockGetDocs.mockResolvedValueOnce({ docs: [] });
+        it('creates a fresh link when the resolution is emailed again', async () => {
+            renderDialog({ dispute: { status: 'resolved', resolutionNote: 'Fixed', ...requested } });
+            await userEvent.setup().click(screen.getByRole('button', { name: 'Email' }));
+            expect(await sentBody()).toContain('[Review & Respond](https://example.com/share?token=fresh)');
+            expect(mockCreateShareLink.mock.calls).toEqual([[minted]]);
+        });
 
+        it.each([
+            ['the automatic email', { status: 'open' }, () => act('Resolve')],
+            ['the resent email', { status: 'resolved', resolutionNote: 'Fixed' },
+                () => userEvent.setup().click(screen.getByRole('button', { name: 'Email' }))]
+        ])('still sends %s, with the fallback text, when no link can be created', async (_name, fields, send) => {
+            const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+            mockCreateShareLink.mockRejectedValue(new Error('Financial data unavailable'));
+            renderDialog({ dispute: { ...requested, ...fields } });
+            await send();
+            const body = await sentBody();
+            expect(body).toContain('using your billing share link');
+            expect(body).not.toContain('[Review & Respond]');
+            expect(logged).toHaveBeenCalledTimes(1);
+            logged.mockRestore();
+        });
+
+        it('creates no link when the email will not carry one', async () => {
             const user = userEvent.setup();
-            renderDialog({
-                dispute: {
-                    status: 'open',
-                    resolutionNote: '',
-                    evidence: [],
-                    userReview: { state: 'requested' }
-                }
-            });
+            const inReview = renderDialog({ dispute: { status: 'open', ...requested } });
+            await user.click(screen.getByRole('button', { name: 'Mark In Review' }));
+            await sentBody();
+            inReview.unmount();
 
-            const noteInput = screen.getByPlaceholderText('Add a resolution note...');
-            await user.type(noteInput, 'Fixed');
-            await user.click(screen.getAllByRole('button', { name: 'Resolve' })[0]);
-            await waitFor(() => expect(screen.getByText(/Mark this dispute as resolved/)).toBeInTheDocument());
-            const confirmBtns = screen.getAllByRole('button', { name: 'Resolve' });
-            await user.click(confirmBtns[confirmBtns.length - 1]);
+            mockQueueEmail.mockClear();
+            const noReview = renderDialog({ dispute: { status: 'open', evidence: [], userReview: null } });
+            await act('Resolve');
+            await sentBody();
+            noReview.unmount();
 
-            await waitFor(() => {
-                expect(mockQueueEmail).toHaveBeenCalled();
-                const call = mockQueueEmail.mock.calls[0][0];
-                expect(call.body).toContain('using your billing share link');
-                expect(call.body).not.toContain('[Review & Respond]');
-            });
+            renderDialog({ dispute: { status: 'open', ...requested }, familyMembers: [{ id: 'mem1', name: 'Alice' }] });
+            await act('Resolve');
+            await waitFor(() => expect(defaultProps.onClose).toHaveBeenCalledTimes(2));
+            expect(mockQueueEmail).toHaveBeenCalledTimes(1);
+            expect(mockCreateShareLink).not.toHaveBeenCalled();
         });
     });
 });

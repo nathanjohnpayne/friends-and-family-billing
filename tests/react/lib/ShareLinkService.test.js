@@ -37,22 +37,12 @@ vi.mock('@/lib/validation.js', () => ({
     hashToken: vi.fn(async () => 'test-hash-abc123'),
 }));
 
-vi.mock('@/lib/share.js', () => ({
+vi.mock('@/lib/share.js', async importOriginal => ({
     // The service derives DEFAULT_SCOPES from buildShareScopes(true, true) at load time,
     // so the mock returns the realistic full-scope set (incl. payments:read #356).
     buildShareScopes: vi.fn((_a, _b) => ['summary:read', 'paymentMethods:read', 'usageCharges:read', 'payments:read', 'disputes:create', 'disputes:read']),
-    buildShareTokenDoc: vi.fn((_uid, _mid, _name, _byid, rawToken, _exp, _scopes) => ({
-        ownerId: _uid,
-        memberId: _mid,
-        memberName: _name,
-        billingYearId: _byid,
-        rawToken: rawToken,
-        scopes: _scopes,
-        revoked: false,
-        expiresAt: _exp,
-        lastAccessedAt: null,
-        accessCount: 0,
-    })),
+    // The real builder, so the tests see the document that is actually written (#464).
+    buildShareTokenDoc: vi.fn((await importOriginal()).buildShareTokenDoc),
     buildShareUrl: vi.fn((_origin, token) => 'https://example.com/share?token=' + token),
     buildPublicShareData: vi.fn(() => ({
         memberName: 'Alice',
@@ -118,20 +108,23 @@ describe('createAndPruneShareLink', () => {
         // payments:read #356) reach invoice/text links that fall back to the default.
         expect(buildShareTokenDoc).toHaveBeenCalled();
         const callArgs = buildShareTokenDoc.mock.calls[0];
-        expect(callArgs[6]).toEqual(['summary:read', 'paymentMethods:read', 'usageCharges:read', 'payments:read', 'disputes:create', 'disputes:read']);
+        expect(callArgs[5]).toEqual(['summary:read', 'paymentMethods:read', 'usageCharges:read', 'payments:read', 'disputes:create', 'disputes:read']);
     });
 
     it('uses custom scopes when provided', async () => {
         const customScopes = ['summary:read'];
         await createAndPruneShareLink({ ...baseOpts, scopes: customScopes });
         const callArgs = buildShareTokenDoc.mock.calls[0];
-        expect(callArgs[6]).toEqual(['summary:read']);
+        expect(callArgs[5]).toEqual(['summary:read']);
     });
 
-    it('always includes rawToken in the token doc', async () => {
+    it('writes the token hash as the document ID and the raw token nowhere (#464)', async () => {
         await createAndPruneShareLink(baseOpts);
-        const callArgs = buildShareTokenDoc.mock.calls[0];
-        expect(callArgs[4]).toBe('test-raw-token-abc123');
+        const [ref, tokenDoc] = mockBatchSet.mock.calls[0];
+        expect(ref.path).toBe('shareTokens/test-hash-abc123');
+        expect(tokenDoc).toMatchObject({ ownerId: 'user-1', memberId: 1, revoked: false, createdAt: 'SERVER_TS' });
+        expect(tokenDoc).not.toHaveProperty('rawToken');
+        expect(JSON.stringify(mockBatchSet.mock.calls)).not.toContain('test-raw-token-abc123');
     });
 
     it('creates shareTokens and publicShares docs in a batch', async () => {
