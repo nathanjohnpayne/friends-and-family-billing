@@ -30,41 +30,32 @@ describe('plainTextToDoc link parsing', () => {
             .toEqual({ text: 'ref', href: 'https://example.com/p_(v)' });
     });
 
-    /**
-     * `[x]()` parses to a link mark with an empty href and does NOT survive a
-     * round trip: `textFromInline` re-emits the `[text](href)` wrapper only when
-     * `href` is truthy (src/lib/template-doc.js:57-58), so the next save writes
-     * plain `nowhere`.
-     *
-     * Justification under docs/agents/shared-operating-rules.md § Serialization layer
-     * review requirement, which requires a lossy round trip to be justified or
-     * eliminated:
-     *
-     * 1. Losslessness — what is discarded is a link mark carrying NO
-     *    destination. It renders as `<a href="">`, which resolves to the
-     *    current page, so it is not a link to anywhere. The semantically
-     *    meaningful content, the anchor text, is preserved verbatim. Dropping
-     *    an anchor that points nowhere loses no meaning a reader or renderer
-     *    can act on.
-     * 2. Consumer parity — there is exactly one parser (`plainTextToDoc`) and
-     *    one serializer (`docToPlainTextWithTokens`) for this format, so there
-     *    is no second implementation to diverge from.
-     * 3. Necessity — the intermediate plain-text format is required, not
-     *    incidental: templates are stored and hand-edited as text carrying
-     *    `%token%` placeholders, so the conversion cannot simply be removed.
-     *
-     * The cleaner end state is for the parser to stop minting a
-     * destination-less mark at all, which makes the round trip lossless rather
-     * than justified — filed separately rather than folded into a security fix
-     * to keep this PR's scope to the two CodeQL alerts.
-     *
-     * Pinned in both directions so the behaviour is asserted rather than
-     * assumed. Codex P2 on PR #449, rounds 1 and 2.
-     */
-    it('parses an empty target but does not round-trip it', () => {
-        const doc = plainTextToDoc('[nowhere]()');
-        expect(firstLinkMark(doc)).toEqual({ text: 'nowhere', href: '' });
-        expect(docToPlainTextWithTokens(doc)).toBe('nowhere');
+    // A destination-less link mark could not be serialized, so the parser does
+    // not mint one: what is saved is what comes back (#450).
+    it.each([
+        '[nowhere]()',
+        '**[nowhere]()**',
+        '*[nowhere]()*',
+        '***[nowhere]()***',
+        '[a]()[b]() [c]()',
+        '[a]()(b)',
+    ])('keeps the empty target in %s as literal text through a round trip', (source) => {
+        const doc = plainTextToDoc(source);
+        expect(firstLinkMark(doc)).toBeNull();
+        expect(doc.content[0].content).toHaveLength(1);
+        expect(docToPlainTextWithTokens(doc)).toBe(source);
+    });
+
+    it('still parses a link that follows an empty target', () => {
+        const source = '[a]() and [b](https://x.test)';
+        const doc = plainTextToDoc(source);
+        expect(doc.content[0].content.map((n) => n.text)).toEqual(['[a]() and ', 'b']);
+        expect(firstLinkMark(doc)).toEqual({ text: 'b', href: 'https://x.test' });
+        expect(docToPlainTextWithTokens(doc)).toBe(source);
+    });
+
+    it('treats an empty parenthesis pair as a non-empty target', () => {
+        expect(firstLinkMark(plainTextToDoc('[a](())'))).toEqual({ text: 'a', href: '()' });
     });
 
     it('leaves an unclosed target as plain text', () => {

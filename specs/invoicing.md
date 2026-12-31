@@ -31,6 +31,7 @@ Covers invoice generation helpers, the invoicing settings tab, and email/text in
 - "text-link" variant includes the provided share URL in the body.
 - "sms" variant uses "Hey" instead of "Hello" for the greeting.
 - "full" variant includes "ANNUAL BILLING SUMMARY" heading and individual bill names in the breakdown.
+- `[text]()` in an invoice template is the owner's own text: it reaches the preview, test email and invoice body as written. Only a link whose target is `%share_link%` is removed, label included, when there is no share URL (#450).
 
 ### Private financial availability and output results
 

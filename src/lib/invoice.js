@@ -179,7 +179,19 @@ function normalizeShareLink(raw) {
  * Simple template variable replacement for invoice messages.
  */
 function buildInvoiceTemplatePreviewText(template, ctx) {
-    let result = String(template || '')
+    const shareLink = normalizeShareLink(ctx.shareLink);
+    let source = String(template || '');
+    // With no share URL, a link pointing at %share_link% (`[Pay online](%share_link%)`)
+    // would go out as `[Pay online]()`, so drop the whole link, label included.
+    // This must run before substitution: any other `[text]()` is the owner's own
+    // text and stays literal (#450). The leading `\\?` takes the backslash markdown
+    // mode puts before a literal "[". Everything after "[" is optional so a failed
+    // attempt consumes through its "]", which keeps matching linear.
+    if (!shareLink) {
+        source = source.replace(/\\?\[[^\]]*(?:\](\(\s*%share_link%\s*\))?)?/g,
+            (match, target) => (target ? '' : match));
+    }
+    return source
         .replace(/%member_first%/g, ctx.memberFirst || '')
         .replace(/%first_name%/g, ctx.memberFirst || '')
         .replace(/%member_last%/g, ctx.memberLast || '')
@@ -190,13 +202,7 @@ function buildInvoiceTemplatePreviewText(template, ctx) {
         .replace(/%annual_total%/g, ctx.annualTotal)
         .replace(/%household_total%/g, ctx.annualTotal)
         .replace(/%total%/g, ctx.annualTotal)
-        .replace(/%share_link%/g, normalizeShareLink(ctx.shareLink));
-
-    // Clean up markdown links with empty URLs: [text]() → remove entire construct
-    // Also clean bare []() and lines that became empty after removal
-    result = result.replace(/\[([^\]]*)\]\(\s*\)/g, '');
-
-    return result;
+        .replace(/%share_link%/g, shareLink);
 }
 
 /**
