@@ -85,9 +85,8 @@ The declared schema stays bound through the selected-stage copy, credential
 consumer and final Firebase launch; a reduced schema 2 or 3 tree cannot become schema 1.
 Copied files must match the selected target's original attested metadata hashes;
 copied bytes never establish replacement expected hashes for later checks.
-Compatibility permits a separately approved rollback only while the original
-artifact and its provenance remain available; it extends no retention window or
-deployment authority. Retention/rebuild policy follow-up remains [#626](https://github.com/nathanjohnpayne/friends-and-family-billing/issues/626).
+
+Accepting older schemas permits a separately approved rollback only while the original artifact and its provenance remain available; it extends no retention window or deployment authority. See [Rollback](#rollback).
 
 Inside the credential-free build container, the producer extracts its emitted tar
 into a fresh directory and runs `check-functions-modules.cjs` against those bytes.
@@ -104,9 +103,44 @@ The trusted CLI re-zips validated source as data. Google then builds the contain
 
 `npm test` includes the fake-credential archive/config/consumer security suite. The CI build emits an `isolation-proof-<SHA>` receipt after the actual production build and discovery proof. No security test deploys production or reads 1Password. Required application tests/lint and independent review remain required for the final PR head.
 
-If verification fails, stop before acquiring deployment credentials. If acquisition, token validation or deployment fails, report that failure and preserve its non-secret receipt; do not switch identities/auth sources, widen targets, strip hooks ad hoc or rebuild under credentials. Rollback uses a separately approved, previously attested full main revision with the same explicit-target path.
+If verification fails, stop before acquiring deployment credentials. If acquisition, token validation or deployment fails, report that failure and preserve its non-secret receipt; do not switch identities/auth sources, widen targets, strip hooks ad hoc or rebuild under credentials. To return to an earlier version, see [Rollback](#rollback).
 
 After deployment, verify the selected production behavior and record exact revision, target and result on the owning issue. A merged implementation does not complete #602 until its required Functions deployment is verified.
+
+## Rollback
+
+A rollback is an ordinary deployment of an earlier attested `main` revision, one approved target at a time. It depends on that revision's archive still being available, not on how old the revision is. Check that first:
+
+```bash
+gh api 'repos/nathanjohnpayne/friends-and-family-billing/actions/artifacts?name=ffb-deploy-<full-40-character-main-revision>' --jq '.artifacts[] | "expired=\(.expired) expires_at=\(.expires_at) run=\(.workflow_run.id)"'
+```
+
+- **It prints `expired=false`:** run the entrypoint with `--verify-only`, get approval for that exact revision and target, then deploy, as in [Verify first, deploy one target](#verify-first-deploy-one-target).
+- **It succeeds and prints nothing, or only `expired=true`:** the archive is gone. Follow [When the archive is unavailable](#when-the-archive-is-unavailable).
+- **It reports an error:** you know nothing about the archive yet. Fix the network or access problem and run it again; don't start a revert.
+
+The entrypoint uses only the revision's newest successful `main` build. If the check prints `expired=false` but the download is still refused, compare `run=` with that build's run ID. If they differ, the archive the entrypoint needs is gone.
+
+An available archive must still pass today's checks. If verification refuses its contents, for example with `Artifact tool version mismatch` because the pinned Firebase CLI has changed since it was built, treat it as unavailable.
+
+Without an available archive the entrypoint stops before it reads the deployment credential, with one of these messages:
+
+| Message after `Deployment refused:` | Meaning |
+|---|---|
+| `No successful main artifact build for that full SHA` | The revision's `main` build failed, was cancelled, is still running or never ran. |
+| `Command '[… 'run', 'download', …]' returned non-zero exit status 1.` | The build succeeded but its archive could not be downloaded. The entrypoint does not print the GitHub CLI's reason; use the check above to tell a missing archive from a network or access problem. |
+
+### When the archive is unavailable
+
+The build workflow keeps `ffb-deploy-<full-source-SHA>` for 30 days (`retention-days: 30` in `.github/workflows/build-artifact.yml`). Once it has expired or been deleted, the entrypoint cannot deploy that revision. Restore the behavior you want as a new `main` revision:
+
+1. **Open a revert PR.** It goes through normal review; never push to `main` directly. Revert the unwanted change but keep the current artifact tooling, even where that change touched it: `.github/workflows/build-artifact.yml`, `scripts/*artifact*`, `scripts/build-isolation-probe.cjs`, `scripts/check-functions-*.cjs` and `tests/deploy_artifact_test.py`. Also keep what that tooling requires of the source: the Functions SDK version and packaged files in [Functions guarantee and limits](#functions-guarantee-and-limits), the exact Functions endpoints that `scripts/deploy-artifact.py` lists, and no deploy hooks in `firebase.json`. The PR runs the same build and archive checks, so an incompatible revert fails there; it publishes no archive.
+2. **Merge, then wait for the build.** The merge starts **Build deployment artifact** on `main`, which builds and attests the new revision. A run cancelled because later merges queued behind it publishes nothing: re-run it, or use a later successful `main` revision and get approval for everything that revision contains.
+3. **Verify and deploy the new revision.** Run `--verify-only` with the full SHA of the successful revision from step 2 (the merge commit, or the later one you chose), get approval for that SHA and target, then deploy that one target. Approval for the old revision does not carry over.
+
+If a step fails, stop and follow [Verification and failures](#verification-and-failures). An unavailable archive never justifies a local rebuild, a cached login or a wider target.
+
+Rebuilding the old revision is not a substitute. A manual run builds the latest commit of the branch you choose, and only `main` publishes an archive. GitHub allows a re-run only within [30 days of the original run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs), so it cannot bring back an expired archive. If the archive was deleted sooner, a re-run of all jobs uses the old revision's own tooling, and the entrypoint accepts the result only if it passes every current check.
 
 
 ## Environments
