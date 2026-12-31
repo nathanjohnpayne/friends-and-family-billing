@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SettlementBoard from '@/app/components/SettlementBoard.jsx';
+import { calculateSettlementMetrics } from '@/lib/calculations.js';
 
 const members = [
     { id: 1, name: 'Alice', email: '', phone: '', avatar: '', linkedMembers: [3], paymentReceived: 0 },
@@ -123,6 +124,18 @@ describe('SettlementBoard', () => {
         fireEvent.click(settledChip);
         expect(screen.getByText('Alice')).toBeInTheDocument();
         expect(screen.queryByText('Bob')).toBeNull();
+    });
+
+    it('counts Settled and Credit apart, together equal to the Settled KPI (#553)', () => {
+        const payments = [
+            { id: 'kpi-1', memberId: 1, amount: 960, method: 'cash' }, // Alice + Carol owe 960 → Settled
+            { id: 'kpi-2', memberId: 2, amount: 600, method: 'cash' }  // Bob owes 480 → Credit
+        ];
+        render(<SettlementBoard familyMembers={members} bills={bills} payments={payments} readOnly={false} />);
+        expect(calculateSettlementMetrics(members, bills, payments).paidCount).toBe(2);
+        for (const name of ['All 2', 'Outstanding 0', 'Partial 0', 'Settled 1', 'Credit 1']) {
+            expect(screen.getByRole('button', { name })).toBeInTheDocument();
+        }
     });
 
     it('counts and filters households holding a Credit', () => {
