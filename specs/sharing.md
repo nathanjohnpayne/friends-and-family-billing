@@ -12,6 +12,7 @@ Covers share link generation, token validation, the share link dialog, and the p
 - `tests/react/components/ShareLinkDialog.test.jsx`
 - `tests/react/views/ShareView.test.jsx`
 - `tests/react/lib/RefundNoticeService.test.js`
+- `tests/rules/firestore.rules.test.js` (link lifecycle on cached reads)
 
 ## Approved money projection (#629)
 
@@ -42,6 +43,14 @@ Under the [owner's source-boundary decision](https://github.com/nathanjohnpayne/
 - Shows link expiry and scope options (e.g., "Allow member to request bill reviews") on the generate tab.
 - Renders nothing when not open.
 - Shows both "New Link" and "Manage Links" tab buttons.
+- Revoking marks the `shareTokens` document revoked, then deletes the cached `publicShares` document as cleanup. The toast reports a plain revocation when the cache was deleted or did not exist, and a failure toast ("Share link revoked, but its cached copy could not be deleted.") when it could not be deleted (#492).
+
+### Cached-read lifecycle (#492)
+
+- `shareTokens/{tokenHash}` is the only authority on whether a link is live. `firestore.rules` checks it on every `publicShares` get, so an expired or revoked link's cache is unreadable to visitors whether it was never deleted or was recreated later by a resolver self-heal or a client rebuild. The `revoked` and `expiresAt` copies in the cache do not grant access.
+- A visitor may read the cache only when the token exists, `revoked` is `false`, and `expiresAt` is `null` (no expiry) or a Timestamp in the future. A missing or malformed `revoked` or `expiresAt` is denied. Every client writer, current and past, stores both fields in this form.
+- The owner can always read their own cached documents, live or not, which the Manage Links tab and `rebuildMemberShareDocs` rely on. A get of an absent document is a miss for everyone, not a denial.
+- A denied cache read is a cache miss for ShareView: it resolves through `/resolveShareToken`, which serves a valid link or returns the expired, revoked or invalid message with the new-link request where it applies.
 
 ### ShareView (Public-Facing)
 

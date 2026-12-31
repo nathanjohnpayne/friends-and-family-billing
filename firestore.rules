@@ -77,13 +77,32 @@ service cloud.firestore {
     }
 
     // Public share data — anyone who knows the token hash can fetch that one
-    // document (get). Enumerating the collection (list) is owner-scoped, so a
+    // document (get) while the link is live. shareTokens/{tokenHash} decides that,
+    // not the revoked/expiresAt copies in this document, which are stale whenever
+    // the cache outlives or is recreated after a revocation or expiry (#492). A
+    // missing token, or a missing or malformed revoked/expiresAt, is denied;
+    // expiresAt: null is the stored form of "no expiry". A get of an absent
+    // document is allowed (it carries no payload and callers rely on the miss),
+    // and the owner can always read their own; neither needs the token lookup, so
+    // an owner transaction over many links stays inside the rules' document access
+    // limit. Enumerating the collection (list) is owner-scoped, so a
     // query must filter on ownerId == the caller's uid (#424).
     // Only the owner can write (via the main app after generating a share link),
     // and ownerId can never change after creation.
     // Unauthenticated visitors may increment accessCount/lastAccessedAt only.
     match /publicShares/{tokenHash} {
-      allow get: if true;
+      function shareToken() {
+        return get(/databases/$(database)/documents/shareTokens/$(tokenHash)).data;
+      }
+      function isLinkLive() {
+        return shareToken().revoked == false
+          && (shareToken().expiresAt == null
+              || (shareToken().expiresAt is timestamp && shareToken().expiresAt > request.time));
+      }
+
+      allow get: if resource == null
+        || (request.auth != null && resource.data.ownerId == request.auth.uid)
+        || isLinkLive();
 
       allow list: if request.auth != null
         && resource.data.ownerId == request.auth.uid;

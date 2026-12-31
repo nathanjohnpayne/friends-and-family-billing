@@ -312,12 +312,12 @@ after M2a and before M4 Functions activation.
   ├── billingYearId: string
   ├── scopes: string[]
   ├── revoked: boolean
-  ├── expiresAt: string (ISO 8601)|null
+  ├── expiresAt: Timestamp|null (null = no expiry)
   ├── createdAt: string (ISO 8601)
   ├── lastAccessedAt: string (ISO 8601)|null
   └── accessCount: number
 
-/publicShares/{tokenHash}  (top-level collection, publicly readable)
+/publicShares/{tokenHash}  (top-level collection, readable by hash while the link is live)
   ├── ownerId: string (Firebase UID)
   ├── memberId: number
   ├── billingYearId: string
@@ -353,9 +353,9 @@ match /shareTokens/{tokenId} {
   allow update: if owner && affectedKeys().hasOnly(['revoked', 'revokedAt']) && revoked == true;
 }
 
-// Public shares — get by token hash for anyone; list is owner-filtered; ownerId immutable
+// Public shares — get by token hash for anyone while shareTokens says the link is live; list is owner-filtered; ownerId immutable
 match /publicShares/{tokenHash} {
-  allow get: if true;
+  allow get: if resource == null || owner || (token.revoked == false && (token.expiresAt == null || token.expiresAt > request.time));  // token = get(shareTokens/{tokenHash})
   allow list: if auth && resource.data.ownerId == auth.uid;
   allow create, update, delete: owner only (update pins ownerId); guests may bump accessCount/lastAccessedAt
 }
