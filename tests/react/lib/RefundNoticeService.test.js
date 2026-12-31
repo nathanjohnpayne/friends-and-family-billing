@@ -71,6 +71,14 @@ describe('issueRefundNotice', () => {
         expect(doc.createdAt).toBe('SERVER_TS');
     });
 
+    it('mints the link through an injected creator (#643)', async () => {
+        const createShareLink = vi.fn(async () => ({ url: 'https://example.com/injected', tokenHash: 'hash-inj' }));
+        const result = await issueRefundNotice(baseArgs, { createShareLink });
+        expect(createShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 1, billingYearId: '2026' }));
+        expect(mockCreateLink).not.toHaveBeenCalled();
+        expect(result.shareUrl).toBe('https://example.com/injected');
+    });
+
     it('mints a refunds:read share link for the confirm CTA', async () => {
         await issueRefundNotice(baseArgs);
         expect(mockCreateLink).toHaveBeenCalledTimes(1);

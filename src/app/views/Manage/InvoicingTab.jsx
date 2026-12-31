@@ -199,13 +199,20 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
             const scopes = buildShareScopes(true, true);
             const expiresAt = computeExpiryDate(365);
             const tokenDoc = buildShareTokenDoc(userId, member.id, member.name, billingYearId, rawToken, expiresAt, scopes);
-            await setDoc(doc(db, 'shareTokens', tokenHash), { ...tokenDoc, createdAt: serverTimestamp() });
-            if (!access.canContinue(ticket)) return;
-            const publicData = buildPublicShareData(familyMembers, bills, payments, member.id, scopes, userId, activeYear, settings, owedAdjustments, creditAdjustments);
-            if (publicData) {
-                await setDoc(doc(db, 'publicShares', tokenHash), { ...publicData, updatedAt: serverTimestamp() });
-            }
-            if (!access.canContinue(ticket)) return;
+            // Both writes run in turn with household changes, on the state read at that
+            // turn, so the link never keeps a household from before a contact change (#643).
+            const created = await service.runShareLinkCreation(billingYearId, async current => {
+                if (!access.canContinue(ticket)) return false;
+                await setDoc(doc(db, 'shareTokens', tokenHash), { ...tokenDoc, createdAt: serverTimestamp() });
+                if (!access.canContinue(ticket)) return false;
+                const publicData = buildPublicShareData(current.familyMembers, current.bills, current.payments, member.id, scopes, userId,
+                    current.activeYear, current.settings, current.owedAdjustments, current.creditAdjustments);
+                if (publicData) {
+                    await setDoc(doc(db, 'publicShares', tokenHash), { ...publicData, updatedAt: serverTimestamp() });
+                }
+                return true;
+            });
+            if (!created || !access.canContinue(ticket)) return;
             const url = buildShareUrl(window.location.origin, rawToken);
             setPreviewShareUrl(url);
             service.updateSettings({ invoiceShareUrl: url });
@@ -518,6 +525,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
             {shareLinkDialog && previewMember && (
                 <ShareLinkDialog
                     getAvailability={getAvailability}
+                    createShareLink={opts => service.createShareLink(opts)}
                     open
                     memberId={previewMember.id}
                     memberName={previewMember.name}

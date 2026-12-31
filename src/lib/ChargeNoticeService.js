@@ -40,7 +40,8 @@ import { getHouseholdFinancialAvailability, FINANCIAL_UNAVAILABLE } from './fina
  * @param {Array}    opts.creditAdjustments
  * @param {Object}   opts.settings
  * @param {Object}   [deps]  injectable collaborators (tests)
- * @param {Function} [deps.createShareLink]
+ * @param {Function} [deps.createShareLink]  the app passes BillingYearService.createShareLink,
+ *   which takes turns with household changes and builds the link from current state (#643)
  * @param {Function} [deps.queueEmailFn]
  * @returns {Promise<{ tokenHash: string|null, shareUrl: string|null, emailError: string|null }>}
  *   emailError is set when the member email could not be queued/sent (the notice

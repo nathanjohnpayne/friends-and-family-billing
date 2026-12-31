@@ -59,7 +59,9 @@ beforeEach(() => {
     control.held.clear();
     control.hashPromise = null;
     control.state = { ...structuredClone(base), loading: false,
-        service: { getState: () => control.state, updateSettings: vi.fn(), setYearStatus: vi.fn(), recordPayment: vi.fn(), billDeferredCharges: vi.fn(() => ({ chargeNoticeId: 'notice', charges: [] })) } };
+        service: { getState: () => control.state, updateSettings: vi.fn(), setYearStatus: vi.fn(), recordPayment: vi.fn(), billDeferredCharges: vi.fn(() => ({ chargeNoticeId: 'notice', charges: [] })),
+            createShareLink: vi.fn(opts => createAndPruneShareLink(opts)),
+            runShareLinkCreation: vi.fn((_yearId, create) => create(control.state)) } };
 });
 
 describe('household integrity consumer contract', () => {
@@ -180,6 +182,7 @@ describe('household integrity consumer contract', () => {
         await user.click(screen.getByRole('menuitem', { name: 'Email Invoice' }));
         expect(screen.getByRole('dialog', { name: 'Email Invoice for Bob' })).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Send Email' }));
+        expect(control.state.service.createShareLink).toHaveBeenCalledOnce(); // In turn with household changes (#643).
         expect(createAndPruneShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 2, memberName: 'Bob' }));
         expect(queueEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'bob@example.com' }));
     });
@@ -325,6 +328,46 @@ describe('household integrity consumer contract', () => {
         expect(screen.queryByRole('status')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Send test email' })).toBeEnabled();
         expect(queueEmail).not.toHaveBeenCalled();
+    });
+
+    it.each([['Text Invoice', 'Open Messages', null], ['Generate Share Link', 'Generate & Copy Link', 'More actions for Alice']])(
+        'creates the %s link through the billing service (#643)', async (entry, action, menu) => {
+            const user = userEvent.setup();
+            mount(<DashboardView />);
+            const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
+            await user.click(alice.getByText('Alice'));
+            if (menu) await user.click(alice.getByRole('button', { name: menu }));
+            await user.click(menu ? screen.getByRole('menuitem', { name: entry }) : alice.getByRole('button', { name: entry }));
+            await user.click(screen.getByRole('button', { name: action }));
+            expect(control.state.service.createShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 1, billingYearId: '2026' }));
+        });
+
+    it('issues a Charge Notice with the billing service link creator (#643)', async () => {
+        const user = userEvent.setup();
+        control.state.owedAdjustments = [{ id: 'usage', kind: 'usage_charge', status: 'deferred', memberId: 1, amount: 12 }];
+        mount(<DashboardView />);
+        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
+        await user.click(alice.getByText('Alice'));
+        await user.click(alice.getByRole('button', { name: 'Bill Charges' }));
+        await user.click(screen.getByRole('button', { name: 'Bill & Notify' }));
+        const deps = issueChargeNotice.mock.calls[0][1];
+        deps.createShareLink({ memberId: 1 });
+        expect(control.state.service.createShareLink).toHaveBeenCalledWith({ memberId: 1 });
+    });
+
+    it('builds the invoice preview link from the household at its turn (#643)', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+        control.state.familyMembers = [{ ...members[0], linkedMembers: [2] }, members[1], members[2]];
+        // The contact changes while this link waits for its turn.
+        const current = { ...control.state, familyMembers: planHouseholdEdit(control.state.familyMembers, { contactId: 2, memberIds: [1, 2] }).familyMembers };
+        control.state.service.runShareLinkCreation.mockImplementation((_yearId, create) => create(current));
+        mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        await user.click(screen.getByRole('button', { name: 'Generate share link' }));
+        expect(control.state.service.runShareLinkCreation).toHaveBeenCalledWith('2026', expect.any(Function));
+        expect(setDoc).toHaveBeenCalledWith('shareTokens/synthetic-hash', expect.objectContaining({ memberId: 1 }));
+        expect(setDoc).toHaveBeenCalledWith('publicShares/synthetic-hash', expect.objectContaining({ memberId: 1, linkedMembers: [] }));
     });
 
     it('rechecks a preview-link entry after token hashing before any write or copy', async () => {

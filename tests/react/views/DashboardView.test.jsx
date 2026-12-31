@@ -486,6 +486,15 @@ describe('DashboardView', () => {
         expect(args.memberId).toBe(2);
         expect(args.billingYearId).toBe('2026');
         expect(args.userId).toBe('test-user');
+        // The confirm link is created in turn with household changes (#643).
+        const createShareLink = vi.fn();
+        mockState.service.createShareLink = createShareLink;
+        try {
+            mockIssueRefundNotice.mock.calls[0][1].createShareLink({ memberId: 2 });
+            expect(createShareLink).toHaveBeenCalledWith({ memberId: 2 });
+        } finally {
+            delete mockState.service.createShareLink;
+        }
     });
 
     // ── Deferred charges indicator (#322) ─────────────────────────────────

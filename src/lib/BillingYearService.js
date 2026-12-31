@@ -1,4 +1,4 @@
-import { assertYearFinanciallyAvailable, requireFinancialAvailability } from './financial-availability.js';
+import { assertYearFinanciallyAvailable, requireFinancialAvailability, getHouseholdFinancialAvailability, FINANCIAL_UNAVAILABLE } from './financial-availability.js';
 /**
  * BillingYearService — manages billing year lifecycle (list, load, switch,
  * create, archive) against Firestore.
@@ -21,7 +21,7 @@ import { generateEventId, generateUniqueId, generateUniqueBillId, generateUnique
 import { isLinkedToAnyone, calculateAnnualSummary, getHouseholdFinancials } from './calculations.js';
 import { selectBillableCharges, summarizeChargePreview } from './chargeNotice.js';
 import { planHouseholdEdit, findHouseholdContactId, getHouseholdMemberIds, revertHouseholdFields } from './household.js';
-import { rebuildMemberShareDocs } from './ShareLinkService.js';
+import { createAndPruneShareLink, rebuildMemberShareDocs } from './ShareLinkService.js';
 import { SaveQueue } from './SaveQueue.js';
 import { splitCents, computeSourceFingerprint, computePayloadFingerprint } from './year-end-review.js';
 import { RolloverError, ROLLOVER_OUTCOMES, ROLLOVER_RESOLUTIONS, OFFLINE_MESSAGE, classifyCommitFailure, classifyRolloverCompletion, rolloverEventIds } from './rollover-commit.js';
@@ -165,7 +165,7 @@ export class BillingYearService {
         this._loadingYears = 0;
         /** @private Bumped whenever the signed-in account changes; a write from an earlier epoch is ignored. */
         this._writeEpoch = 0;
-        /** @private Serializes household operations (save + share rebuild), #528. */
+        /** @private Serializes household operations (save + share rebuild, #528) and share-link creation (#643). */
         this._householdChain = Promise.resolve();
         /** @private Household operations requested and not yet settled. */
         this._householdPending = 0;
@@ -1768,6 +1768,55 @@ export class BillingYearService {
         return run;
     }
 
+    /**
+     * Run a share-link creation in turn with household operations (#643).
+     *
+     * A link's cached document is a snapshot of the household, and a contact change
+     * rebuilds only the links it can find. Taking turns closes the window between the
+     * two: a contact change waits for a link already being created and then rebuilds
+     * it, and a link requested during a contact change is built from the household
+     * that change left behind. `create` therefore receives the state read at its turn
+     * and must build the link from that, never from data captured earlier. It must
+     * finish every write before it resolves, and must not start a household operation
+     * or another link (that would wait for itself).
+     *
+     * A failed creation does not block what is queued behind it. Unlike a household
+     * operation, a creation does not make other mutations refuse. The turns are per
+     * tab: another tab or device is not serialized with this one.
+     *
+     * @param {string} billingYearId  the year the link is for
+     * @param {(inputs: Object) => Promise<*>} create  see _shareRebuildInputs
+     * @returns {Promise<*>} create's result
+     * @throws when the user or year changed before its turn; nothing is created.
+     */
+    runShareLinkCreation(billingYearId, create) {
+        const { uid } = this._householdContext();
+        const run = this._householdChain.then(() => {
+            const now = this._householdContext();
+            if (now.uid !== uid || now.yearId !== billingYearId) {
+                throw new Error('The billing year changed before the share link was created. Try again.');
+            }
+            return create(this._shareRebuildInputs());
+        });
+        this._householdChain = run.catch(() => {});
+        return run;
+    }
+
+    /**
+     * Create a share link for a member of the active year, in turn with household
+     * operations. Takes createAndPruneShareLink's options; the billing data in them is
+     * replaced by the state at the link's turn, and a household that is on a financial
+     * hold by then gets no link.
+     * @param {Object} opts  see createAndPruneShareLink
+     * @returns {Promise<{ url: string, tokenHash: string, rawToken: string }>}
+     */
+    createShareLink(opts) {
+        return this.runShareLinkCreation(opts.billingYearId, inputs => {
+            if (!getHouseholdFinancialAvailability(inputs, opts.memberId).available) throw new Error(FINANCIAL_UNAVAILABLE);
+            return createAndPruneShareLink({ ...opts, ...inputs, userId: opts.userId });
+        });
+    }
+
     /** @private saveHousehold's body; always called through _serializeHousehold. */
     async _saveHouseholdNow(edit) {
         this._guardReadOnly();
@@ -1961,7 +2010,7 @@ export class BillingYearService {
         });
     }
 
-    /** @private Snapshot of the active year's state that a share rebuild reads. */
+    /** @private Snapshot of the active year's state that a share rebuild or a new link reads. */
     _shareRebuildInputs() {
         const { activeYear, familyMembers, bills, payments, creditAdjustments, owedAdjustments, settings } = this._state;
         return {

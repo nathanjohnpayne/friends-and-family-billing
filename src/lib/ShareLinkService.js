@@ -3,7 +3,8 @@
  * Imports Firestore; keeps share.js pure.
  *
  * Exports createAndPruneShareLink() and rebuildMemberShareDocs().
- * Used by EmailInvoiceDialog, TextInvoiceDialog, and ShareLinkDialog.
+ * The app creates links through BillingYearService.createShareLink(), which runs
+ * createAndPruneShareLink() in turn with household changes and on current state (#643).
  */
 import { doc, getDocs, collection, query, where, writeBatch, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase.js';
@@ -19,6 +20,9 @@ const MAX_ACTIVE_LINKS = 5;
 
 /**
  * Create a new share link and prune old ones in a single atomic batch.
+ *
+ * Called directly, this can race a household contact change and publish the household
+ * from before it; UI flows go through BillingYearService.createShareLink() (#643).
  *
  * @param {Object} opts
  * @param {string}   opts.userId

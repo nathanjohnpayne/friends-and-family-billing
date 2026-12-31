@@ -88,6 +88,8 @@ export default function DashboardView() {
     /** Preserve each caller's reopening context while reading live state at its action boundary. */
     const getAvailability = (memberId, reopenedAdjustmentIds = null) => getHouseholdFinancialAvailability(
         { ...financialSource, ...service.getState() }, memberId, { reopenedAdjustmentIds });
+    /** Every link this view creates takes turns with household changes (#643). */
+    const createShareLink = opts => service.createShareLink(opts);
 
     // Deferred-charges indicator (#322): aggregate still-deferred Usage Charges
     // across households (ADR 0001 grain). These auto-carry into next year at
@@ -316,7 +318,7 @@ export default function DashboardView() {
                         payments,
                         activeYear,
                         settings: service.getState().settings || {},
-                    })
+                    }, { createShareLink })
                         .then(notice => {
                             if (notice && notice.emailError) {
                                 showToast('Refund recorded, but the Refund Notice email could not be sent: ' + notice.emailError, { kind: 'failure' });
@@ -367,6 +369,7 @@ export default function DashboardView() {
             {dialog.type === 'emailInvoice' && (
                 <EmailInvoiceDialog
                     getAvailability={() => getAvailability(dialog.memberId)}
+                    createShareLink={createShareLink}
                     open
                     memberId={dialog.memberId}
                     familyMembers={familyMembers}
@@ -386,6 +389,7 @@ export default function DashboardView() {
             {dialog.type === 'textInvoice' && (
                 <TextInvoiceDialog
                     getAvailability={() => getAvailability(dialog.memberId)}
+                    createShareLink={createShareLink}
                     open
                     memberId={dialog.memberId}
                     familyMembers={familyMembers}
@@ -407,6 +411,7 @@ export default function DashboardView() {
                 return (
                     <ShareLinkDialog
                         getAvailability={() => getAvailability(dialog.memberId)}
+                        createShareLink={createShareLink}
                         open
                         memberId={dialog.memberId}
                         memberName={member ? member.name : ''}
@@ -495,7 +500,7 @@ export default function DashboardView() {
                                     owedAdjustments: freshState.owedAdjustments,
                                     activeYear: freshState.activeYear,
                                     settings: freshState.settings || {},
-                                })
+                                }, { createShareLink })
                             )
                                 .then(notice => (notice && notice.emailError
                                     ? showToast('Charges billed and Charge Notice recorded, but the email to the member could not be sent: ' + notice.emailError, { kind: 'failure' })

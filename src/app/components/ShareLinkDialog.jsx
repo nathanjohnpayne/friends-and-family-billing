@@ -44,9 +44,11 @@ async function deleteCachedShare(tokenHash) {
 }
 
 /**
- * @param {{ open: boolean, memberId: number, memberName: string, userId: string, billingYearId: string, yearLabel: string, initialTab?: string, familyMembers?: Array, bills?: Array, payments?: Array, activeYear?: Object, settings?: Object, onClose: function, showToast?: function, onLinkGenerated?: function }} props
+ * Views pass the billing service's createShareLink, which takes turns with household
+ * changes (#643); the bare default is for rendering a dialog on its own.
+ * @param {{ createShareLink?: function, open: boolean, memberId: number, memberName: string, userId: string, billingYearId: string, yearLabel: string, initialTab?: string, familyMembers?: Array, bills?: Array, payments?: Array, activeYear?: Object, settings?: Object, onClose: function, showToast?: function, onLinkGenerated?: function }} props
  */
-export default function ShareLinkDialog({ getAvailability, open, memberId, memberName, userId, billingYearId, yearLabel, initialTab, familyMembers, bills, payments, creditAdjustments = [], owedAdjustments = [], activeYear, settings, onClose, showToast, onLinkGenerated }) {
+export default function ShareLinkDialog({ getAvailability, createShareLink = createAndPruneShareLink, open, memberId, memberName, userId, billingYearId, yearLabel, initialTab, familyMembers, bills, payments, creditAdjustments = [], owedAdjustments = [], activeYear, settings, onClose, showToast, onLinkGenerated }) {
     const [tab, setTab] = useState(initialTab || 'generate');
     const [expiryDays, setExpiryDays] = useState(0);
     const [allowDispute, setAllowDispute] = useState(false);
@@ -136,7 +138,7 @@ export default function ShareLinkDialog({ getAvailability, open, memberId, membe
         setGenerating(true);
         try {
             const scopes = buildShareScopes(allowDispute, allowDisputeRead);
-            const result = await createAndPruneShareLink({
+            const result = await createShareLink({
                 userId,
                 memberId,
                 memberName,
