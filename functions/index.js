@@ -1235,6 +1235,17 @@ function sanitizeHref(url) {
 const MD_ESCAPE_OPEN = "\uE000";
 const MD_ESCAPE_CLOSE = "\uE001";
 
+// [label](url), with one level of balanced parentheses in the url, as in
+// src/lib/template-doc.js. "]" and the destination are optional so that a
+// failed attempt consumes through the "]" instead of being retried from every
+// later "[", which keeps matching linear on long unclosed input.
+const MD_LINK = /\[(?:\]|([^\]]+)(?:\](?:\(((?:[^()]|\([^()]*\))+)\))?)?)/g;
+
+/** MD_LINK replacer: calls render only for a complete link. */
+function onMarkdownLink(render) {
+  return (match, label, url) => (url ? render(label, url) : match);
+}
+
 function simpleMarkdownToHtml(text) {
   if (!text) return "";
   let html = text
@@ -1255,11 +1266,11 @@ function simpleMarkdownToHtml(text) {
     // Headings (## Heading)
     .replace(/^## (.+)$/gm, "<h2>$1</h2>")
     // Links [text](url) — sanitize href to prevent XSS
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(_, linkText, url) {
+    .replace(MD_LINK, onMarkdownLink((linkText, url) => {
       const safe = sanitizeHref(url);
       if (!safe) return linkText;
       return '<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' + linkText + '</a>';
-    })
+    }))
     // Bare URLs (not already in an <a> tag) — already http(s) by regex
     .replace(/(?<!href="|">)(https?:\/\/[^\s<"']+)/g, function(url) {
       const safe = sanitizeHref(url);
@@ -1324,7 +1335,7 @@ function markdownToPlainText(text) {
   return text
     .replace(/[\uE000\uE001]/g, "")
     .replace(/\\([\\*[\]\-.>#=])/g, (_, ch) => MD_ESCAPE_OPEN + ch.charCodeAt(0).toString(16) + MD_ESCAPE_CLOSE)
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => (label.trim() === url.trim() ? url : label + " (" + url + ")"))
+    .replace(MD_LINK, onMarkdownLink((label, url) => (label.trim() === url.trim() ? url : label + " (" + url + ")")))
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*(?=\S)([^*\n]+?)(?<=\S)\*/g, "$1")
     .replace(/^## /gm, "")

@@ -601,7 +601,7 @@ function buildConfiguredInvoiceMessage(ctx, shareUrl, options) {
         memberFirst: lit(nameParts[0] || ''),
         memberLast: lit(nameParts.slice(1).join(' ') || ''),
         memberName: lit(ctx.member.name || ''),
-        billingYear: ctx.currentYear,
+        billingYear: lit(ctx.currentYear),
         annualTotal: '$' + ctx.combinedTotal.toFixed(2),
         shareLink: shareUrl || ''
     }).replace(/%payment_methods%/g, formatter(ctx.settings)).trim();
@@ -610,7 +610,7 @@ function buildConfiguredInvoiceMessage(ctx, shareUrl, options) {
     // into named hyperlinks: "Name's Year Annual Billing Summary"
     // Skip URLs already inside [...] (link text) or (...) (link destination)
     if (options && options.markdown && shareUrl) {
-        const linkText = escapeMarkdownInline(ctx.member.name) + '\u2019s ' + ctx.currentYear + ' Annual Billing Summary';
+        const linkText = escapeMarkdownInline(ctx.member.name) + '\u2019s ' + escapeMarkdownInline(ctx.currentYear) + ' Annual Billing Summary';
         const escaped = shareUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         result = result.replace(new RegExp('(?<![\\[\\(])' + escaped + '(?![\\]\\)])', 'g'),
             '[' + linkText + '](' + shareUrl + ')');

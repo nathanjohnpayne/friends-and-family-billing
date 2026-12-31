@@ -235,3 +235,80 @@ describe('simpleMarkdownToHtml escaping', () => {
         expect(simpleMarkdownToHtml('[x](javascript:alert(1))')).not.toContain('href');
     });
 });
+
+describe('balanced parentheses in link URLs (#470)', () => {
+    const wiki = 'https://en.wikipedia.org/wiki/Function_(mathematics)';
+
+    it('keeps the whole URL in the HTML href and the plain text', () => {
+        expect(semantics(simpleMarkdownToHtml('[f](' + wiki + ')')).links).toEqual([['f', wiki]]);
+        expect(markdownToPlainText('[f](' + wiki + ')')).toBe('f (' + wiki + ')');
+        expect(markdownToPlainText('[' + wiki + '](' + wiki + ')')).toBe(wiki);
+    });
+
+    it('keeps &, _ and a single * in a parenthesized URL', () => {
+        const url = 'https://example.com/a_b_(c*d)?x=1&y_(z)=2';
+        expect(semantics(simpleMarkdownToHtml('[q](' + url + ')')).links).toEqual([['q', url]]);
+        expect(markdownToPlainText('[q](' + url + ')')).toBe('q (' + url + ')');
+    });
+
+    it('ends the destination at the link’s own closing parenthesis', () => {
+        const source = '[a](https://x.test) (note) and [b](https://y.test/(1)) (more)';
+        const server = semantics(simpleMarkdownToHtml(source));
+        expect(server.links).toEqual([['a', 'https://x.test'], ['b', 'https://y.test/(1)']]);
+        expect(server.fullText).toBe('a (note) and b (more)');
+        expect(markdownToPlainText(source)).toBe('a (https://x.test) (note) and b (https://y.test/(1)) (more)');
+    });
+
+    it('still drops unsafe protocols and leaves an empty destination literal', () => {
+        expect(simpleMarkdownToHtml('[x](javascript:alert(1))')).toBe('x');
+        expect(simpleMarkdownToHtml('[x]()')).toBe('[x]()');
+        expect(markdownToPlainText('[x]()')).toBe('[x]()');
+    });
+
+    it('still finds a link after a failed link start', () => {
+        const source = '[a](see [b](https://x.test) and [] [c](https://y.test)';
+        expect(semantics(simpleMarkdownToHtml(source)).links).toEqual([['b', 'https://x.test'], ['c', 'https://y.test']]);
+        // An empty label is not a link, so it must not swallow one in its "(…)".
+        expect(markdownToPlainText('[](see [d](https://z.test))')).toBe('[](see d (https://z.test))');
+    });
+
+    // The mail body cap in firestore.rules is 100000 characters.
+    it.each([
+        ['unclosed [', '['.repeat(100000)],
+        ['repeated []', '[]'.repeat(50000)],
+        ['unclosed [ before a long destination', '['.repeat(50000) + '](' + '%'.repeat(50000)],
+        ['repeated [a](', '[a]('.repeat(25000)],
+        ['unclosed (', '[a](' + '('.repeat(100000)],
+        ['unclosed destination of () pairs', '[a](' + '()'.repeat(50000)],
+    ])('matches links in bounded time: %s', (_, source) => {
+        const started = Date.now();
+        simpleMarkdownToHtml(source);
+        markdownToPlainText(source);
+        expect(Date.now() - started).toBeLessThan(1000);
+    });
+});
+
+describe('billing-year label in the test email (#470)', () => {
+    const label = '2026 *draft* [v2]';
+    const doc = { type: 'doc', content: [
+        para(text('Year: '), { type: 'templateToken', attrs: { id: 'billing_year' } }, text('.')),
+        para(text('Summary: '), { type: 'templateToken', attrs: { id: 'share_link' } }),
+    ] };
+    const ctx = getInvoiceSummaryContext(familyMembers, bills, [], 1, { id: '2026', label }, { ...settings, emailMessageDocument: doc });
+    const payload = buildInvoiceTemplateEmailPayload(ctx, shareUrl);
+    const linkText = 'Alice Smith\u2019s ' + label + ' Annual Billing Summary';
+
+    it('shows the label literally for %billing_year% and the share-link label', () => {
+        const server = semantics(simpleMarkdownToHtml(payload.markdown));
+        expect(server.fullText).toContain('Year: ' + label + '.');
+        expect(server.links).toEqual([[linkText, shareUrl]]);
+        expect(server.em).toEqual([]);
+        expect(markdownToPlainText(payload.markdown)).toContain('Year: ' + label + '.');
+    });
+
+    it('adds no escapes outside markdown mode', () => {
+        const sent = buildInvoiceBody(ctx, 'text-only', shareUrl, 'email');
+        expect(sent.value).toContain('Year: ' + label + '.');
+        expect(sent.value).not.toContain('\\');
+    });
+});
