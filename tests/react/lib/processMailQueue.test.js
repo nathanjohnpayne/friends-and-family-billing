@@ -10,7 +10,9 @@ import { describe, it, expect, vi } from 'vitest';
 /**
  * Simulates the Firestore transaction claim logic from processMailQueue.
  * Returns the document data if successfully claimed, or null if already claimed.
- * This mirrors functions/index.js:741-748.
+ * This models a delivery inside the claim lease; the real decision, including
+ * reclaim after the lease, is tested through decideMailClaim and
+ * processMailQueue in tests/functions.test.js.
  */
 function simulateClaimTransaction(currentStatus) {
     if (currentStatus !== 'pending') return null;

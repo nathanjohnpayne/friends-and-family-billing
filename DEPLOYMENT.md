@@ -208,7 +208,7 @@ Cloud Functions (share-page notifications)
     → same fields plus origin: 'server' (a field clients can never set)
 
 processMailQueue Cloud Function (Firestore trigger)
-  → Fires on mailQueue/{docId} creation, claims it (pending → processing)
+  → Fires on mailQueue/{docId} creation, claims it (pending → processing, claimedAt + claimId lease)
   → Validates fields and uid
   → Client-enqueued mail only (no origin: 'server'):
       → sender's Firebase Auth email must be verified
@@ -232,6 +232,9 @@ Queue documents cannot carry pre-rendered HTML or a reply-to address; the HTML b
 - **Secret:** `RESEND_API_KEY` (Firebase Functions secret via `defineSecret`)
 - **Document schema (input):** `{ to: string, subject: string, body: string, uid: string, status: 'pending', createdAt: Timestamp }` (Admin SDK writers also set `origin: 'server'`)
 - **Document schema (output):** Updated with `{ status: 'sent', resendId: string, processedAt: Timestamp }` or `{ status: 'error', error: string, processedAt: Timestamp }`
+- **Claim lease:** the claim writes a server-timestamp `claimedAt` and a random `claimId` (Admin SDK only; the rules reject both from clients). A later delivery of the creation event may take over a `processing` document once the claim is 10 minutes old, which is longer than the 9-minute maximum timeout of an event-driven function. An invocation records its outcome only while its `claimId` is still on the document. `sent`, `error`, a claim without a valid `claimedAt`, and any document with a field outside the generic mail set (which covers versioned Charge Notice intents, ADR 0012) are never reclaimed.
+- **Duplicate sends:** every send passes the Resend idempotency key `mailQueue/{docId}`, which [Resend keeps for 24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so a takeover after an accepted but unrecorded send returns the original email instead of sending another. A document 23 or more hours old is not re-sent: it is settled as `error` with "Email delivery was interrupted and could not be confirmed."
+- **What the lease does not do:** trigger retries are off (`retry: false`, pinned by `scripts/deploy-artifact.py`), so [the platform drops the event when an invocation crashes or times out](https://firebase.google.com/docs/functions/retries). The lease lets a later delivery recover the document but does not cause one. Without a duplicate delivery after the lease expires, a document abandoned mid-send stays in `processing`; check Resend for the email before sending it again by hand.
 - **Client helper:** `queueEmail()` in `src/lib/mail.js` — writes the document and listens for status changes via `onSnapshot`. Times out after 30 seconds.
 
 ### Deploying Functions
