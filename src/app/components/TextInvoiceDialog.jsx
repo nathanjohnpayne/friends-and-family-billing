@@ -16,9 +16,11 @@ import { getHouseholdFinancialAvailability } from '../../lib/financial-availabil
 import { useFinancialAccess } from '../hooks/useFinancialAccess.js';
 
 /**
- * @param {{ open: boolean, memberId: number, familyMembers: Array, bills: Array, payments: Array, activeYear: Object, settings: Object, userId?: string, billingYearId?: string, onClose: function, showToast?: function }} props
+ * Views pass the billing service's createShareLink, which takes turns with household
+ * changes (#643); the bare default is for rendering a dialog on its own.
+ * @param {{ createShareLink?: function, open: boolean, memberId: number, familyMembers: Array, bills: Array, payments: Array, activeYear: Object, settings: Object, userId?: string, billingYearId?: string, onClose: function, showToast?: function }} props
  */
-export default function TextInvoiceDialog({ getAvailability, open, memberId, familyMembers, bills, payments, creditAdjustments = [], owedAdjustments = [], activeYear, settings, userId, billingYearId, onClose, showToast }) {
+export default function TextInvoiceDialog({ getAvailability, createShareLink = createAndPruneShareLink, open, memberId, familyMembers, bills, payments, creditAdjustments = [], owedAdjustments = [], activeYear, settings, userId, billingYearId, onClose, showToast }) {
     const [variant, setVariant] = useState('text-link');
     const [body, setBody] = useState('');
     const [copied, setCopied] = useState(false);
@@ -71,7 +73,7 @@ export default function TextInvoiceDialog({ getAvailability, open, memberId, fam
         if (!userId || !billingYearId || !ctx) return '';
         setGenerating(true);
         try {
-            const result = await createAndPruneShareLink({
+            const result = await createShareLink({
                 userId,
                 memberId,
                 memberName: ctx.member.name,

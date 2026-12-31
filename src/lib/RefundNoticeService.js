@@ -37,6 +37,9 @@ import { buildRefundNoticeDoc, buildRefundNoticeEmail } from './refundNotice.js'
  * @param {Array}  opts.payments
  * @param {Object} opts.activeYear
  * @param {Object} opts.settings
+ * @param {Object} [deps]
+ * @param {Function} [deps.createShareLink]  the app passes BillingYearService.createShareLink,
+ *   which takes turns with household changes and builds the link from current state (#643)
  * @returns {Promise<{ noticeId: string, shareUrl: string|null }>}
  */
 export async function issueRefundNotice({
@@ -55,7 +58,7 @@ export async function issueRefundNotice({
     payments,
     activeYear,
     settings,
-}) {
+}, { createShareLink = createAndPruneShareLink } = {}) {
     // Guard the Firestore path components up front so a missing id fails with a
     // clear error rather than a cryptic addDoc/collection-path failure later.
     if (!userId || memberId == null || !billingYearId) {
@@ -72,7 +75,7 @@ export async function issueRefundNotice({
     let tokenHash = null;
     try {
         const scopes = buildShareScopes(false, false, true);
-        const link = await createAndPruneShareLink({
+        const link = await createShareLink({
             userId,
             memberId,
             memberName,

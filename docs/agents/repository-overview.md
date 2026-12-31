@@ -413,7 +413,7 @@ Central service owning all billing state. React subscribes via `useSyncExternalS
 - Parents cannot be children of other members
 
 #### ShareLinkService (src/lib/ShareLinkService.js)
-Manages the full share link lifecycle: create, revoke, update scopes, refresh public share data. Coordinates between `shareTokens` and `publicShares` Firestore collections. `rebuildMemberShareDocs()` rewrites the cached `publicShares` documents of given members' active links from current state (used after a household contact change, ADR 0011).
+Manages the full share link lifecycle: create, revoke, update scopes, refresh public share data. Coordinates between `shareTokens` and `publicShares` Firestore collections. `rebuildMemberShareDocs()` rewrites the cached `publicShares` documents of given members' active links from current state (used after a household contact change, ADR 0011). Create links through `BillingYearService.createShareLink()`, which runs `createAndPruneShareLink()` in turn with household changes on current state (#643).
 
 #### Business Logic (src/lib/)
 - `calculations.js` — `calculateAnnualSummary()`, `calculateSettlementMetrics()`, `getPaymentTotalForMember()`, `getBillAnnualAmount()`, `getBillMonthlyAmount()`

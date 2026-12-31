@@ -886,6 +886,131 @@ describe('share documents after a contact change', () => {
         expect(mockStore['publicShares/h-erik'].linkedMembers).toEqual([]);
     });
 
+    describe('a share link created around a contact change (#643)', () => {
+        const linkOpts = (svc, memberId) => {
+            const { activeYear, familyMembers, bills, payments, owedAdjustments, creditAdjustments, settings } = svc.getState();
+            return { userId: 'user-1', memberId, memberName: 'x', billingYearId: '2026',
+                activeYear, familyMembers, bills, payments, owedAdjustments, creditAdjustments, settings };
+        };
+        const linkedIds = hash => mockStore['publicShares/' + hash].linkedMembers.map(x => x.memberId);
+        const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+        /** Hold the next writeBatch commit (a link's create + prune) until released or failed. */
+        async function holdNextLinkCommit() {
+            const { writeBatch } = await import('firebase/firestore');
+            const original = writeBatch.getMockImplementation();
+            const gate = { reached: false };
+            const held = new Promise((resolve, reject) => { gate.release = resolve; gate.fail = reject; });
+            writeBatch.mockImplementationOnce((...args) => {
+                const batch = original(...args);
+                const commit = batch.commit;
+                batch.commit = async () => { gate.reached = true; await held; return commit(); };
+                return batch;
+            });
+            return gate;
+        }
+
+        /** Hold the next year save until released or failed. */
+        async function holdNextSave() {
+            const { setDoc } = await import('firebase/firestore');
+            const original = setDoc.getMockImplementation();
+            const gate = {};
+            const held = new Promise((resolve, reject) => { gate.release = resolve; gate.fail = reject; });
+            setDoc.mockImplementationOnce(async (ref, data, options) => { await held; return original(ref, data, options); });
+            return gate;
+        }
+
+        it('does not keep the old household when its write is still pending as the contact changes', async () => {
+            const gate = await holdNextLinkCommit();
+            const svc = createService();
+            const link = svc.createShareLink(linkOpts(svc, 1)); // Erik, the contact
+            await vi.waitFor(() => expect(gate.reached).toBe(true));
+            const change = svc.changeHouseholdContact(2);
+            // Give an unserialized contact change every chance to save and rebuild first.
+            await flush();
+            await flush();
+            gate.release();
+            const { tokenHash } = await link;
+            const result = await change;
+            expect(mockStore['shareTokens/' + tokenHash].memberId).toBe(1);
+            expect(linkedIds(tokenHash)).toEqual([]); // Erik's own link now, not the household's
+            expect(mockStore['publicShares/' + tokenHash].paymentSummary.totalPaid).toBe(300); // his payment only
+            expect(result.shareDocsRebuilt).toBe(1);
+        });
+
+        it('uses the new household for a link requested while the contact change is pending', async () => {
+            const gate = await holdNextSave();
+            const svc = createService();
+            const before = [linkOpts(svc, 1), linkOpts(svc, 2)]; // captured before the change
+            const change = svc.changeHouseholdContact(2);
+            const links = before.map(opts => svc.createShareLink(opts));
+            await flush();
+            expect(Object.keys(mockStore).filter(key => key.startsWith('shareTokens/'))).toEqual([]);
+            gate.release();
+            await change;
+            const [erik, anna] = await Promise.all(links);
+            expect(linkedIds(erik.tokenHash)).toEqual([]);
+            expect(linkedIds(anna.tokenHash)).toEqual([1, 3]);
+        });
+
+        it('uses the restored household for a link requested while a contact change fails', async () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            const gate = await holdNextSave();
+            const svc = createService();
+            const change = svc.changeHouseholdContact(2);
+            const link = svc.createShareLink(linkOpts(svc, 1));
+            gate.fail(new Error('permission-denied'));
+            await expect(change).rejects.toThrow('The household change could not be saved: permission-denied');
+            expect(linkedIds((await link).tokenHash)).toEqual([2, 3]);
+            errSpy.mockRestore();
+        });
+
+        it('does not block a contact change or another link when a link fails', async () => {
+            const gate = await holdNextLinkCommit();
+            const svc = createService();
+            const failed = svc.createShareLink(linkOpts(svc, 1));
+            const change = svc.changeHouseholdContact(2);
+            const next = svc.createShareLink(linkOpts(svc, 2));
+            await vi.waitFor(() => expect(gate.reached).toBe(true));
+            gate.fail(new Error('unavailable'));
+            await expect(failed).rejects.toThrow('unavailable');
+            await expect(change).resolves.toMatchObject({ contactId: 2 });
+            expect(linkedIds((await next).tokenHash)).toEqual([1, 3]);
+        });
+
+        it('does not refuse other mutations while a link is being created', async () => {
+            const gate = await holdNextLinkCommit();
+            const svc = createService();
+            const link = svc.createShareLink(linkOpts(svc, 1));
+            await vi.waitFor(() => expect(gate.reached).toBe(true));
+            expect(() => svc.updateMember(1, { linkedMembers: [2, 3, 4] })).not.toThrow();
+            gate.release();
+            await link;
+        });
+
+        it('creates nothing when the year is switched before the link has its turn', async () => {
+            const gate = await holdNextSave();
+            const svc = createService();
+            const change = svc.changeHouseholdContact(2);
+            const link = svc.createShareLink(linkOpts(svc, 1));
+            const refused = expect(link).rejects.toThrow('The billing year changed before the share link was created.');
+            await flush();
+            svc._setState({ activeYear: { id: '2027', label: '2027', status: 'open' }, billingEvents: [] });
+            gate.release();
+            await change;
+            await refused;
+            expect(Object.keys(mockStore).filter(key => key.startsWith('shareTokens/'))).toEqual([]);
+        });
+
+        it('creates nothing when the household is on a financial hold at the link\'s turn', async () => {
+            const svc = createService();
+            const opts = linkOpts(svc, 1);
+            svc._setState({ payments: [{ id: 'bad', memberId: 1, amount: '100' }] });
+            await expect(svc.createShareLink(opts)).rejects.toThrow('Financial data unavailable');
+            expect(Object.keys(mockStore)).toEqual([]);
+        });
+    });
+
     it('refuses other household-graph edits while a household change is pending', async () => {
         const { setDoc } = await import('firebase/firestore');
         const original = setDoc.getMockImplementation();
