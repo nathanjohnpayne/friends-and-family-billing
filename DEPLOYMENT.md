@@ -112,11 +112,14 @@ After deployment, verify the selected production behavior and record exact revis
 A rollback is an ordinary deployment of an earlier attested `main` revision, one approved target at a time. It depends on that revision's archive still being available, not on how old the revision is. Check that first:
 
 ```bash
-gh api 'repos/nathanjohnpayne/friends-and-family-billing/actions/artifacts?name=ffb-deploy-<full-40-character-main-revision>' --jq '.artifacts[] | "expired=\(.expired) expires_at=\(.expires_at)"'
+gh api 'repos/nathanjohnpayne/friends-and-family-billing/actions/artifacts?name=ffb-deploy-<full-40-character-main-revision>' --jq '.artifacts[] | "expired=\(.expired) expires_at=\(.expires_at) run=\(.workflow_run.id)"'
 ```
 
 - **It prints `expired=false`:** run the entrypoint with `--verify-only`, get approval for that exact revision and target, then deploy, as in [Verify first, deploy one target](#verify-first-deploy-one-target).
-- **It prints nothing, or `expired=true`:** the archive is gone. Follow [When the archive is unavailable](#when-the-archive-is-unavailable).
+- **It succeeds and prints nothing, or only `expired=true`:** the archive is gone. Follow [When the archive is unavailable](#when-the-archive-is-unavailable).
+- **It reports an error:** you know nothing about the archive yet. Fix the network or access problem and run it again; don't start a revert.
+
+The entrypoint uses only the revision's newest successful `main` build. If the check prints `expired=false` but the download is still refused, compare `run=` with that build's run ID. If they differ, the archive the entrypoint needs is gone.
 
 An available archive must still pass today's checks. If verification refuses its contents, for example with `Artifact tool version mismatch` because the pinned Firebase CLI has changed since it was built, treat it as unavailable.
 
@@ -133,7 +136,7 @@ The build workflow keeps `ffb-deploy-<full-source-SHA>` for 30 days (`retention-
 
 1. **Open a revert PR.** It goes through normal review; never push to `main` directly. Revert the unwanted change but keep the current artifact tooling, even where that change touched it: `.github/workflows/build-artifact.yml`, `scripts/*artifact*`, `scripts/build-isolation-probe.cjs`, `scripts/check-functions-*.cjs` and `tests/deploy_artifact_test.py`. Also keep what that tooling requires of the source: the Functions SDK version and packaged files in [Functions guarantee and limits](#functions-guarantee-and-limits), the exact Functions endpoints that `scripts/deploy-artifact.py` lists, and no deploy hooks in `firebase.json`. The PR runs the same build and archive checks, so an incompatible revert fails there; it publishes no archive.
 2. **Merge, then wait for the build.** The merge starts **Build deployment artifact** on `main`, which builds and attests the new revision. A run cancelled because later merges queued behind it publishes nothing: re-run it, or use a later successful `main` revision and get approval for everything that revision contains.
-3. **Verify and deploy the new revision.** Run `--verify-only` with the merge commit's full SHA, get approval for that SHA and target, then deploy that one target. Approval for the old revision does not carry over.
+3. **Verify and deploy the new revision.** Run `--verify-only` with the full SHA of the successful revision from step 2 (the merge commit, or the later one you chose), get approval for that SHA and target, then deploy that one target. Approval for the old revision does not carry over.
 
 If a step fails, stop and follow [Verification and failures](#verification-and-failures). An unavailable archive never justifies a local rebuild, a cached login or a wider target.
 
