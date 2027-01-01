@@ -24,7 +24,7 @@ import { planHouseholdEdit, findHouseholdContactId, getHouseholdMemberIds, rever
 import { createAndPruneShareLink, rebuildMemberShareDocs } from './ShareLinkService.js';
 import { currentNotices, forgetNoticeRead } from './share-source.js';
 import { SaveQueue } from './SaveQueue.js';
-import { splitCents, computeSourceFingerprint, computePayloadFingerprint } from './year-end-review.js';
+import { splitCents, computeSourceFingerprint, computePayloadFingerprint, relevantCredits } from './year-end-review.js';
 import { RolloverError, ROLLOVER_OUTCOMES, ROLLOVER_RESOLUTIONS, OFFLINE_MESSAGE, classifyCommitFailure, classifyRolloverCompletion, rolloverEventIds } from './rollover-commit.js';
 
 /** Default settings for a new billing year. */
@@ -2159,24 +2159,33 @@ export class BillingYearService {
     }
 
     /**
-     * Remove a bill.
+     * Remove a bill and void its active Service Credits with it (#765), in one state
+     * update and one save. Nothing leaves the ledger: each credit keeps its row with
+     * `status: 'voided'`, and the BILL_DELETED event lists the rows it voided.
      * @param {number} billId
      */
     removeBill(billId) {
         this._guardReadOnly();
-        const { bills } = this._state;
+        const { bills, owedAdjustments } = this._state;
         const bill = bills.find(b => b.id === billId);
+        const voided = relevantCredits(owedAdjustments, billId);
 
         const events = this._emitEvent('BILL_DELETED', {
             billId,
             billName: bill ? bill.name : '',
             amount: bill ? bill.amount : 0,
             billingFrequency: bill ? bill.billingFrequency : 'monthly',
-            memberCount: bill ? bill.members.length : 0
+            memberCount: bill ? bill.members.length : 0,
+            // null, never undefined: Firestore refuses a document that holds undefined.
+            ...(voided.length > 0 && { voidedServiceCredits: voided.map(row => ({
+                adjustmentId: row.id ?? null, memberId: row.memberId ?? null, amount: row.amount ?? null
+            })) })
         });
 
         this._setState({
             bills: bills.filter(b => b.id !== billId),
+            ...(voided.length > 0 && { owedAdjustments: owedAdjustments.map(row =>
+                voided.includes(row) ? { ...row, status: 'voided' } : row) }),
             billingEvents: events
         });
         this.save();

@@ -10,6 +10,7 @@ import { useBillingData } from '../../hooks/useBillingData.js';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { isYearReadOnly } from '../../../lib/validation.js';
 import { getBillAnnualAmount, getBillMonthlyAmount } from '../../../lib/calculations.js';
+import { relevantCredits } from '../../../lib/year-end-review.js';
 import EmptyState from '../../components/EmptyState.jsx';
 import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from '../../components/ActionMenu.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
@@ -38,7 +39,7 @@ function siteName(website) {
 }
 
 export default function BillsTab() {
-    const { bills, familyMembers, activeYear, loading, service, billingEvents } = useBillingData();
+    const { bills, familyMembers, activeYear, loading, service, billingEvents, owedAdjustments } = useBillingData();
     const { showToast } = useToast();
     const readOnly = isYearReadOnly(activeYear);
 
@@ -237,7 +238,11 @@ export default function BillsTab() {
                 destructive
                 onConfirm={executeDelete}
                 onCancel={() => setDeleteTarget(null)}
-            />
+            >
+                {deleteTarget && (
+                    <VoidedCredits credits={relevantCredits(owedAdjustments, deleteTarget.id)} familyMembers={familyMembers} />
+                )}
+            </ConfirmDialog>
 
             {freqTarget && (() => {
                 const currentFreq = freqTarget.billingFrequency || 'monthly';
@@ -315,6 +320,37 @@ export default function BillsTab() {
                 />
             )}
         </div>
+    );
+}
+
+/**
+ * The Service Credits that removing the bill voids (#765), one row each; nothing when it has none.
+ * Read from the live state on every render, by the selector `service.removeBill` voids by.
+ */
+function VoidedCredits({ credits, familyMembers }) {
+    if (credits.length === 0) return null;
+    const total = money(credits.reduce((sum, credit) => sum + (Number(credit.amount) || 0), 0));
+    return (
+        <>
+            <p className="confirmation-message voided-credits-note">
+                {credits.length === 1
+                    ? 'Its active service credit of ' + total + ' will be voided.'
+                    : 'Its ' + credits.length + ' active service credits, ' + total + ' in total, will be voided.'}
+                {' What members owe may go up.'}
+            </p>
+            {/* Focusable, so the keyboard can scroll a long list. */}
+            <ul className="voided-credits" aria-label="Service credits to be voided" tabIndex={0}>
+                {credits.map(credit => (
+                    <li key={credit.id}>
+                        <span className="voided-credits-member">
+                            {familyMembers.find(m => m.id === credit.memberId)?.name || 'Unknown member'}
+                        </span>
+                        <span className="voided-credits-amount">{money(Number(credit.amount) || 0)}</span>
+                        {credit.reason && <span className="voided-credits-reason">{credit.reason}</span>}
+                    </li>
+                ))}
+            </ul>
+        </>
     );
 }
 

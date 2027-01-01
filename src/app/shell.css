@@ -1267,6 +1267,44 @@ img, svg { display: block; max-width: 100%; }
     line-height: 1.5;
 }
 
+/* The Service Credits that removing a bill voids (#765): member and amount, then the
+   reason on one line, cut when it is long. The dialog body scrolls a long list. */
+.voided-credits-note {
+    margin-top: 12px;
+}
+
+.voided-credits {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--color-border);
+    font-size: 0.875rem;
+}
+
+.voided-credits li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.voided-credits-member {
+    overflow-wrap: anywhere;
+}
+
+.voided-credits-amount {
+    font-variant-numeric: tabular-nums;
+}
+
+.voided-credits-reason {
+    grid-column: 1 / -1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-secondary);
+}
+
 /* ── Toast ───────────────────────────────────────────────── */
 /* Wireframe .toast: an Ink pill bottom-centre with the toast shadow, Paper
    text, a Stone dismiss glyph. The failure variant (RD-23) is the same pill
