@@ -14,6 +14,7 @@
 import { useEffect, useState } from 'react';
 import { sendEmailVerification } from 'firebase/auth';
 import { auth } from '../../lib/firebase.js';
+import Icon from './Icon.jsx';
 
 export const VERIFICATION_SEND_FAILED_KEY = 'ffb.verificationSendFailed';
 export const VERIFICATION_SEND_EVENT = 'ffb:verification-send-result';
@@ -62,24 +63,27 @@ export default function EmailVerificationNotice({ user }) {
     }
 
     return (
-        <div className="status-banner status-banner--warning" role="region" aria-label="Email verification">
-            <p>
-                Your email address ({user.email}) isn&rsquo;t verified yet. You need a verified
-                address to send invoices and notices by email from the app.
-            </p>
-            {signupSendFailed && status !== 'sent' && (
-                <p role="alert">We couldn&rsquo;t send your verification email when you signed up. Use the button below to send it again.</p>
-            )}
-            {status === 'sent' && (
-                <p role="status">Verification email sent. After you open the link, reload this page.</p>
-            )}
-            {status === 'error' && (
-                <p role="alert">We couldn&rsquo;t send the verification email. Please try again in a few minutes.</p>
-            )}
-            <div>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={handleResend} disabled={status === 'sending'}>
-                    {status === 'sending' ? 'Sending…' : 'Resend verification email'}
-                </button>
+        <div className="status-banner status-banner--warning verify-banner" role="region" aria-label="Email verification">
+            <Icon name="triangleAlert" />
+            <div className="verify-banner-body">
+                <p>
+                    <strong>Your email address ({user.email}) isn&rsquo;t verified yet.</strong> You need a
+                    verified address to send invoices and notices by email from the app.
+                </p>
+                {signupSendFailed && status !== 'sent' && (
+                    <p role="alert">We couldn&rsquo;t send your verification email when you signed up. Use the button below to send it again.</p>
+                )}
+                {status === 'sent' && (
+                    <p role="status">Verification email sent. After you open the link, reload this page.</p>
+                )}
+                {status === 'error' && (
+                    <p role="alert">We couldn&rsquo;t send the verification email. Please try again in a few minutes.</p>
+                )}
+                <div>
+                    <button type="button" className="btn btn-sm btn-secondary" onClick={handleResend} disabled={status === 'sending'}>
+                        {status === 'sending' ? 'Sending…' : 'Resend verification email'}
+                    </button>
+                </div>
             </div>
         </div>
     );

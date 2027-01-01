@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createRef, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     signInWithEmailAndPassword,
@@ -12,6 +12,7 @@ import { auth, analytics } from '@/lib/firebase.js';
 import { logEvent } from 'firebase/analytics';
 import { reportVerificationSend } from '../components/EmailVerificationNotice.jsx';
 import BrandMark from '../components/BrandMark.jsx';
+import Icon from '../components/Icon.jsx';
 
 const googleProvider = new GoogleAuthProvider();
 
@@ -42,18 +43,64 @@ function getErrorMessage(code) {
     }
 }
 
+// The field at fault for the codes that name one. Any other code leaves the
+// fields alone, and focus goes back to the control that was used.
+function fieldForCode(code) {
+    switch (code) {
+        case 'auth/email-already-in-use':
+        case 'auth/invalid-email':
+        case 'auth/user-not-found':
+            return 'email';
+        case 'auth/wrong-password':
+        case 'auth/weak-password':
+            return 'password';
+        default:
+            return null;
+    }
+}
+
 export default function LoginView() {
     const navigate = useNavigate();
     const [form, setForm] = useState('login'); // 'login' | 'signup'
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
-    const [error, setError] = useState('');
+    const [error, setError] = useState(null); // { id, message, target }
     const [success, setSuccess] = useState('');
     const [warning, setWarning] = useState('');
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(false); // sign-in or sign-up running
+    const [resetting, setResetting] = useState(false); // password reset running
+    const [focusRequest, setFocusRequest] = useState(null);
+    const busy = loading || resetting;
 
-    const clearMessages = () => { setError(''); setSuccess(''); setWarning(''); };
+    // The controls focus can be handed back to; one stable set of refs.
+    const [refs] = useState(() => ({
+        email: createRef(),
+        password: createRef(),
+        confirm: createRef(),
+        submit: createRef(),
+        google: createRef(),
+        forgot: createRef()
+    }));
+    const errorCount = useRef(0);
+
+    // A disabled control drops keyboard focus, so focus is handed back only
+    // once the controls are enabled again.
+    useEffect(() => {
+        if (focusRequest && !busy) refs[focusRequest.target].current?.focus();
+    }, [focusRequest, busy, refs]);
+
+    const clearMessages = () => { setError(null); setSuccess(''); setWarning(''); setFocusRequest(null); };
+
+    function showError(message, target) {
+        errorCount.current += 1; // a repeated message is a new alert, so it is announced again
+        setError({ id: errorCount.current, message, target });
+        setFocusRequest({ target });
+    }
+
+    const fieldProps = name => (error?.target === name
+        ? { 'aria-invalid': true, 'aria-describedby': 'login-error' }
+        : {});
 
     async function handleLogin(e) {
         e.preventDefault();
@@ -64,7 +111,7 @@ export default function LoginView() {
             if (analytics) logEvent(analytics, 'login', { method: 'email' });
             navigate('/');
         } catch (err) {
-            setError(getErrorMessage(err.code));
+            showError(getErrorMessage(err.code), fieldForCode(err.code) || 'submit');
         } finally {
             setLoading(false);
         }
@@ -74,7 +121,7 @@ export default function LoginView() {
         e.preventDefault();
         clearMessages();
         if (password !== confirmPassword) {
-            setError('Passwords do not match.');
+            showError('Passwords do not match.', 'confirm');
             return;
         }
         setLoading(true);
@@ -104,7 +151,7 @@ export default function LoginView() {
                 setTimeout(() => navigate('/'), 4000);
             }
         } catch (err) {
-            setError(getErrorMessage(err.code));
+            showError(getErrorMessage(err.code), fieldForCode(err.code) || 'submit');
         } finally {
             setLoading(false);
         }
@@ -113,20 +160,24 @@ export default function LoginView() {
     async function handleForgotPassword() {
         clearMessages();
         if (!email.trim()) {
-            setError('Enter your email address above, then click "Forgot password?" again.');
+            showError('Enter your email address above, then click "Forgot password?" again.', 'email');
             return;
         }
+        setResetting(true);
         try {
             await sendPasswordResetEmail(auth, email);
             setSuccess('Password reset email sent to ' + email + '. Check your inbox.');
+            setFocusRequest({ target: 'forgot' });
         } catch (err) {
             if (err.code === 'auth/user-not-found') {
-                setError('No account found with this email.');
+                showError('No account found with this email.', 'email');
             } else if (err.code === 'auth/invalid-email') {
-                setError('Please enter a valid email address.');
+                showError('Please enter a valid email address.', 'email');
             } else {
-                setError('Unable to send reset email. Please try again.');
+                showError('Unable to send reset email. Please try again.', 'forgot');
             }
+        } finally {
+            setResetting(false);
         }
     }
 
@@ -139,95 +190,106 @@ export default function LoginView() {
             if (analytics) logEvent(analytics, isNewUser ? 'sign_up' : 'login', { method: 'google' });
             navigate('/');
         } catch (err) {
-            setError(getErrorMessage(err.code));
+            showError(getErrorMessage(err.code), 'google');
         } finally {
             setLoading(false);
         }
     }
 
+    const messages = (
+        <>
+            {error && (
+                <div key={error.id} id="login-error" role="alert" className="inline-alert inline-alert--error">{error.message}</div>
+            )}
+            {warning && <div role="status" className="inline-alert inline-alert--warning">{warning}</div>}
+            {success && <div role="status" className="inline-alert inline-alert--success">{success}</div>}
+        </>
+    );
+
+    const switchForm = next => { clearMessages(); setForm(next); };
+
     return (
-        <div style={{ maxWidth: 400, margin: '4rem auto', padding: '0 1rem' }}>
+        <main className="login-page">
             {/* Wordmark: the Ember brand tile beside the Fraunces name, as the
                 nav brand and the frame's .brand pair them. */}
             <h1 className="type-display login-brand"><BrandMark />Friends &amp; Family Billing</h1>
-            <p style={{ textAlign: 'center', color: 'var(--color-text-muted)', marginBottom: '2rem' }}>
+            <p className="login-subtitle">
                 {form === 'login' ? 'Sign in to continue' : 'Create your account'}
             </p>
 
-            {error && (
-                <div role="alert" style={{ padding: '0.75rem', marginBottom: '1rem', background: 'var(--color-danger-bg)', border: '1px solid var(--color-status-outstanding-border)', borderRadius: 6, color: 'var(--color-danger-fg)' }}>
-                    {error}
-                </div>
-            )}
-            {warning && (
-                <div role="status" style={{ padding: '0.75rem', marginBottom: '1rem', background: 'var(--color-warning-bg)', border: '1px solid var(--color-warning-border)', borderRadius: 6, color: 'var(--color-warning-fg)' }}>
-                    {warning}
-                </div>
-            )}
-            {success && (
-                <div role="status" style={{ padding: '0.75rem', marginBottom: '1rem', background: 'var(--color-success-bg)', border: '1px solid var(--color-status-settled-border)', borderRadius: 6, color: 'var(--color-success-fg)' }}>
-                    {success}
-                </div>
-            )}
+            <div className="login-card">
+                {form === 'login' ? (
+                    <>
+                        <button type="button" ref={refs.google} onClick={handleGoogleSignIn} disabled={busy} className="btn btn-secondary btn-block">
+                            <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+                            Continue with Google
+                        </button>
+                        <div className="login-or">or sign in with email</div>
+                        <form onSubmit={handleLogin}>
+                            <div className="login-field">
+                                <label htmlFor="login-email" className="login-label">Email</label>
+                                <input id="login-email" type="email" ref={refs.email} value={email} onChange={e => setEmail(e.target.value)}
+                                    required autoFocus autoComplete="username" disabled={busy} {...fieldProps('email')} className="composer-input login-input" />
+                            </div>
+                            <div className="login-field">
+                                <label htmlFor="login-password" className="login-label">Password</label>
+                                <input id="login-password" type="password" ref={refs.password} value={password} onChange={e => setPassword(e.target.value)}
+                                    required autoComplete="current-password" disabled={busy} {...fieldProps('password')} className="composer-input login-input" />
+                            </div>
 
-            {form === 'login' ? (
-                <form onSubmit={handleLogin}>
-                    <label htmlFor="login-email" style={{ display: 'block', marginBottom: 4, fontWeight: 500 }}>Email</label>
-                    <input id="login-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
-                        required autoFocus className="composer-input login-input" />
+                            {messages}
 
-                    <label htmlFor="login-password" style={{ display: 'block', marginBottom: 4, marginTop: 12, fontWeight: 500 }}>Password</label>
-                    <input id="login-password" type="password" value={password} onChange={e => setPassword(e.target.value)}
-                        required className="composer-input login-input" />
+                            <button type="submit" ref={refs.submit} disabled={busy} className="btn btn-primary btn-block">
+                                {loading ? 'Signing in…' : 'Sign In'}
+                            </button>
 
-                    <button type="submit" disabled={loading} className="btn btn-primary btn-block login-submit">
-                        {loading ? 'Signing in…' : 'Sign In'}
-                    </button>
+                            <div className="login-forgot">
+                                <button type="button" ref={refs.forgot} onClick={handleForgotPassword} disabled={busy} className="login-link">Forgot password?</button>
+                            </div>
+                        </form>
+                        <hr className="login-rule" />
+                        <p className="login-switch">
+                            New here?{' '}
+                            <button type="button" onClick={() => switchForm('signup')} disabled={busy} className="login-link login-link--strong">Create account</button>
+                        </p>
+                    </>
+                ) : (
+                    <>
+                        <form onSubmit={handleSignup}>
+                            <div className="login-field">
+                                <label htmlFor="signup-email" className="login-label">Email</label>
+                                <input id="signup-email" type="email" ref={refs.email} value={email} onChange={e => setEmail(e.target.value)}
+                                    required autoFocus autoComplete="username" disabled={busy} {...fieldProps('email')} className="composer-input login-input" />
+                            </div>
+                            <div className="login-field">
+                                <label htmlFor="signup-password" className="login-label">Password</label>
+                                <input id="signup-password" type="password" ref={refs.password} value={password} onChange={e => setPassword(e.target.value)}
+                                    required minLength={6} autoComplete="new-password" disabled={busy} {...fieldProps('password')} className="composer-input login-input" />
+                            </div>
+                            <div className="login-field">
+                                <label htmlFor="signup-confirm" className="login-label">Confirm Password</label>
+                                <input id="signup-confirm" type="password" ref={refs.confirm} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
+                                    required minLength={6} autoComplete="new-password" disabled={busy} {...fieldProps('confirm')} className="composer-input login-input" />
+                            </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: '0.875rem' }}>
-                        <button type="button" onClick={handleForgotPassword} style={linkBtn}>Forgot password?</button>
-                        <button type="button" onClick={() => { clearMessages(); setForm('signup'); }} style={linkBtn}>Create account</button>
-                    </div>
-                </form>
-            ) : (
-                <form onSubmit={handleSignup}>
-                    <label htmlFor="signup-email" style={{ display: 'block', marginBottom: 4, fontWeight: 500 }}>Email</label>
-                    <input id="signup-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
-                        required autoFocus className="composer-input login-input" />
+                            {messages}
 
-                    <label htmlFor="signup-password" style={{ display: 'block', marginBottom: 4, marginTop: 12, fontWeight: 500 }}>Password</label>
-                    <input id="signup-password" type="password" value={password} onChange={e => setPassword(e.target.value)}
-                        required minLength={6} className="composer-input login-input" />
-
-                    <label htmlFor="signup-confirm" style={{ display: 'block', marginBottom: 4, marginTop: 12, fontWeight: 500 }}>Confirm Password</label>
-                    <input id="signup-confirm" type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
-                        required minLength={6} className="composer-input login-input" />
-
-                    <button type="submit" disabled={loading} className="btn btn-primary btn-block login-submit">
-                        {loading ? 'Creating account…' : 'Create Account'}
-                    </button>
-
-                    <div style={{ textAlign: 'center', marginTop: 8, fontSize: '0.875rem' }}>
-                        <button type="button" onClick={() => { clearMessages(); setForm('login'); }} style={linkBtn}>Back to sign in</button>
-                    </div>
-                </form>
-            )}
-
-            <div style={{ display: 'flex', alignItems: 'center', margin: '1.5rem 0', gap: 8 }}>
-                <hr style={{ flex: 1, border: 'none', borderTop: '1px solid var(--color-border)' }} />
-                <span style={{ color: 'var(--color-text-muted)', fontSize: '0.8rem' }}>or</span>
-                <hr style={{ flex: 1, border: 'none', borderTop: '1px solid var(--color-border)' }} />
+                            <button type="submit" ref={refs.submit} disabled={busy} className="btn btn-primary btn-block">
+                                {loading ? 'Creating account…' : 'Create Account'}
+                            </button>
+                        </form>
+                        <p className="login-switch login-switch--signup">
+                            Already have an account?{' '}
+                            <button type="button" onClick={() => switchForm('login')} disabled={busy} className="login-link login-link--strong">Back to sign in</button>
+                        </p>
+                    </>
+                )}
             </div>
 
-            <button type="button" onClick={handleGoogleSignIn} disabled={loading} className="btn btn-secondary btn-block">
-                <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
-                Continue with Google
-            </button>
-        </div>
+            <p className="login-footnote">
+                <Icon name="lock" />
+                One administrator account per billing year. Members never sign in—they use share links.
+            </p>
+        </main>
     );
 }
-
-const linkBtn = {
-    background: 'none', border: 'none', color: 'var(--color-primary)', cursor: 'pointer',
-    padding: 0, fontSize: 'inherit', textDecoration: 'underline'
-};

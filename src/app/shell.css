@@ -1453,16 +1453,71 @@ img, svg { display: block; max-width: 100%; }
     cursor: not-allowed;
 }
 
-/* Sign-in wordmark (frame .brand on the auth screen): the 28px Ember tile
-   beside the Fraunces name, centred. 30px desktop/tablet, 26px at phone so
-   tile + name stay on one line. */
+/* ── Sign-in (frame #scr-login) ──────────────────────────── */
+.login-page {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-4, 24px);
+}
+
+/* Wordmark (frame .brand on the auth screen): the 28px Ember tile beside the
+   Fraunces name, centred. 30px desktop/tablet, 26px at phone so tile + name
+   stay on one line. */
 .login-brand {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 10px;
     font-size: 30px;
-    margin: 0 0 0.5rem;
+}
+
+.login-subtitle {
+    margin: 6px 0 18px;
+    color: var(--color-text-secondary);
+    font-size: 0.875rem;
+    text-align: center;
+}
+
+.login-card {
+    width: 100%;
+    max-width: 380px;
+    padding: 22px 24px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card, 12px);
+}
+
+.login-or {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 14px 0;
+    color: var(--color-text-secondary);
+    font-size: 0.8rem;
+}
+
+.login-or::before,
+.login-or::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--color-border);
+}
+
+.login-field {
+    margin-bottom: 12px;
+}
+
+.login-label {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--color-text-secondary);
+    font-size: 0.8rem;
+    font-weight: 500;
 }
 
 /* Sign-in fields: full-width, 1rem text (avoids iOS focus zoom); the
@@ -1473,8 +1528,107 @@ img, svg { display: block; max-width: 100%; }
     font-size: 1rem;
 }
 
-.login-submit {
+/* A sign-in button held while a request runs takes the frame's .btn.off
+   look: Graphite text on Linen-deep rather than a faded fill. */
+.login-card .btn:disabled {
+    opacity: 1;
+    background: var(--color-surface-inset);
+    border-color: var(--color-surface-inset);
+    color: var(--color-text-secondary);
+}
+
+.login-card .btn:disabled svg {
+    opacity: 0.55;
+}
+
+.login-forgot {
+    margin-top: 10px;
+    text-align: center;
+}
+
+/* The demoted secondary actions: buttons that read as muted text links. */
+.login-link {
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--color-text-secondary);
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.login-link--strong {
+    font-weight: 600;
+}
+
+.login-link:hover:not(:disabled) {
+    color: var(--color-text);
+    text-decoration: underline;
+}
+
+.login-link:focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+}
+
+.login-link:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.login-rule {
+    margin: 12px 0;
+    border: none;
+    border-top: 1px solid var(--color-border);
+}
+
+.login-switch {
+    color: var(--color-text-secondary);
+    font-size: 0.875rem;
+    text-align: center;
+}
+
+.login-switch--signup {
+    margin-top: 12px;
+}
+
+.login-footnote {
+    max-width: 380px;
     margin-top: 16px;
+    color: var(--color-text-secondary);
+    font-size: 0.75rem;
+    text-align: center;
+}
+
+.login-footnote svg {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 5px;
+    vertical-align: -1px;
+}
+
+/* Email-verification notice (frame .banner): the warning box with its glyph
+   beside the text and the resend button. */
+.verify-banner {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-card, 12px);
+}
+
+.verify-banner > svg {
+    flex: none;
+    margin-top: 3px;
+}
+
+.verify-banner-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 8px);
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 /* .composer-error is an inline alert (see "Inline alerts" above). */
@@ -4775,8 +4929,31 @@ img, svg { display: block; max-width: 100%; }
         transform: none;
     }
 
+    .login-page {
+        padding: var(--space-3, 16px);
+    }
+
     .login-brand {
         font-size: 26px;
+    }
+
+    /* Wireframe phone .in and .btn: 44 px touch targets. */
+    .login-input,
+    .login-card .btn,
+    .login-link {
+        min-height: 44px;
+    }
+
+    .login-forgot {
+        margin-top: 2px;
+    }
+
+    .login-rule {
+        margin: 4px 0;
+    }
+
+    .login-switch--signup {
+        margin-top: 2px;
     }
 
     .manage-tabs {
