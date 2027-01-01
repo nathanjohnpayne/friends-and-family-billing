@@ -58,12 +58,18 @@ const HARBOR = { change: 'price_change', newAmount: 144, firstMonth: '2026-03' }
 const PINECONE = { change: 'ended', lastMonth: '2026-08' };
 
 beforeEach(() => {
+    // The next-year label depends on today's date. Fake only Date so timers stay real.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
     window.localStorage.clear();
     mocks.state = yearEndState();
     mocks.service = {};
     mocks.notices = { refundNotices: [], loading: false, error: null };
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+});
 
 describe('Step 1 — the five-bill fixture', () => {
     it('renders Northline and Harbor Cloud as price changes, Pinecone Vault ended, Cloudstream with a 2027 price and no True-up', () => {

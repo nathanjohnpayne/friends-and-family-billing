@@ -1,5 +1,5 @@
 import { toExactCents as toCents } from '@/lib/household-money.js';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     calculateOutstandingBalance,
     buildCloseYearMessage,
@@ -163,17 +163,30 @@ describe('buildCarryForwardSummary (#322)', () => {
 });
 
 describe('suggestNextYearLabel', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     it('increments the current year label', () => {
         expect(suggestNextYearLabel({ label: '2025' })).toBe('2026');
+        expect(suggestNextYearLabel({ label: '2026' })).toBe('2027');
+    });
+
+    it('uses current calendar year when it is later than the next label', () => {
+        expect(suggestNextYearLabel({ label: '2024' })).toBe('2026');
     });
 
     it('uses current calendar year when label is not a number', () => {
-        const result = suggestNextYearLabel({ label: 'Q1' });
-        expect(Number(result)).toBe(new Date().getFullYear());
+        expect(suggestNextYearLabel({ label: 'Q1' })).toBe('2026');
     });
 
     it('uses current calendar year when null', () => {
-        expect(Number(suggestNextYearLabel(null))).toBe(new Date().getFullYear());
+        expect(suggestNextYearLabel(null)).toBe('2026');
     });
 });
 

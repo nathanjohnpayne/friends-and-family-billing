@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -55,7 +55,12 @@ function renderSelector(overrides = {}) {
 }
 
 describe('BillingYearSelector', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
     beforeEach(() => {
+        // The next-year label depends on today's date. Fake only Date so timers stay real.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
         vi.clearAllMocks();
         useBillingData.mockReturnValue({
             billingYears: [
