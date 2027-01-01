@@ -24,12 +24,17 @@ const isLabel = value => isText(value) || Number.isFinite(value);
 const isMoney = value => typeof value === 'number' && Number.isFinite(value);
 const isRows = (value, check) => Array.isArray(value) && value.every(row => isObject(row) && check(row));
 const hasMoney = (row, ...keys) => keys.every(key => isMoney(row[key]));
+// The page prints these. Printing an object or a list would take the whole page down.
+const isPrintable = value => value === undefined || value === null || typeof value === 'string' || Number.isFinite(value);
+const canPrint = (row, ...keys) => keys.every(key => isPrintable(row[key]));
 
-const isMemberSummary = value => isObject(value) && isLabel(value.memberId) && hasMoney(value, 'monthlyTotal', 'annualTotal')
-    && isRows(value.bills, bill => hasMoney(bill, 'monthlyAmount', 'canonicalAmount', 'monthlyShare', 'annualShare')
+const isMemberSummary = value => isObject(value) && canPrint(value, 'name') && isLabel(value.memberId) && hasMoney(value, 'monthlyTotal', 'annualTotal')
+    && isRows(value.bills, bill => hasMoney(bill, 'monthlyAmount', 'canonicalAmount', 'monthlyShare', 'annualShare') && canPrint(bill, 'name', 'logo', 'website')
         && Number.isSafeInteger(bill.splitCount) && bill.splitCount > 0);
-const isCarriedItem = item => isMoney(item.amount)
-    && (item.detail === undefined || isRows(item.detail, detail => isMoney(detail.amount)));
+// An item listed under a member needs the member's name; the household's own items have none.
+const isCarriedItem = item => isMoney(item.amount) && canPrint(item, 'memberId', 'description', 'billName')
+    && (typeof item.memberName === 'string' || (canPrint(item, 'memberName') && (item.memberId == null || item.kind === 'credit' || item.kind === 'legacy')))
+    && (item.detail === undefined || isRows(item.detail, detail => isMoney(detail.amount) && canPrint(detail, 'description', 'billName', 'memberName')));
 
 /**
  * The money and payment sections of an available payload: the scope that grants each one,
@@ -42,15 +47,16 @@ const SECTIONS = [
     { key: 'paymentSummary', scope: 'summary:read', required: true,
         valid: value => isObject(value) && hasMoney(value, 'combinedAnnualTotal', 'combinedMonthlyTotal', 'totalPaid', 'balanceRemaining') },
     { key: 'serviceCredits', scope: 'summary:read', required: false,
-        valid: value => isObject(value) && isMoney(value.total) && isRows(value.items, item => isMoney(item.amount)) },
+        valid: value => isObject(value) && isMoney(value.total) && isRows(value.items, item => isMoney(item.amount) && canPrint(item, 'description')) },
     { key: 'carriedItems', scope: 'summary:read', required: false,
-        valid: value => isObject(value) && hasMoney(value, 'total', 'notApplied', 'remainingCredit', 'unusedCredit') && isRows(value.items, isCarriedItem) },
+        valid: value => isObject(value) && hasMoney(value, 'total', 'notApplied', 'remainingCredit', 'unusedCredit') && canPrint(value, 'fromYear') && isRows(value.items, isCarriedItem) },
     { key: 'pendingCharges', scope: 'usageCharges:read', required: true,
-        valid: value => isObject(value) && isMoney(value.total) && isRows(value.charges, charge => isMoney(charge.amount)) },
+        valid: value => isObject(value) && isMoney(value.total) && isRows(value.charges, charge => isMoney(charge.amount) && canPrint(charge, 'description', 'incurredDate')) },
     { key: 'paymentHistory', scope: 'payments:read', required: true,
-        valid: value => isObject(value) && isRows(value.payments, payment => isMoney(payment.amount)) },
+        valid: value => isObject(value) && isRows(value.payments, payment => isMoney(payment.amount) && (payment.method == null || typeof payment.method === 'string') && canPrint(payment, 'receivedAt')) },
     { key: 'paymentMethods', scope: 'paymentMethods:read', alsoScope: 'paymentLinks:read', required: true,
-        valid: value => isRows(value, method => typeof method.label === 'string') }
+        valid: value => isRows(value, method => typeof method.label === 'string'
+            && canPrint(method, 'id', 'type', 'name', 'email', 'phone', 'address', 'handle', 'url', 'instructions', 'qrCode')) }
 ];
 
 const hasIdentity = payload => isText(payload.memberName) && isLabel(payload.year) && isLabel(payload.memberId)
@@ -77,9 +83,18 @@ function classify(payload, requireProtocol) {
     return payload.financialState === 'available' && hasAvailableShape(payload) ? PUBLIC_MONEY.AVAILABLE : PUBLIC_MONEY.LOAD_FAILURE;
 }
 
+/** Drop the fields of a history record that the page cannot print, and keep the record. */
+function printableRecord({ evidence, userReview, ...fields }) {
+    const kept = Object.fromEntries(Object.entries(fields).filter(([, value]) => isPrintable(value) || typeof value === 'boolean'));
+    if (isObject(userReview)) kept.userReview = userReview;
+    // Opening a file sends its position in this list, so an unreadable entry keeps its place.
+    if (Array.isArray(evidence)) kept.evidence = evidence.map(file => isObject(file) ? Object.fromEntries(Object.entries(file).filter(([, value]) => typeof value === 'string')) : {});
+    return kept;
+}
+
 /** Refund Notices and Review Requests, each only under its own scope. They never depend on the money state. */
 function readHistory(payload, scopes) {
-    const rows = (key, scope) => scopes.includes(scope) && Array.isArray(payload[key]) ? { [key]: payload[key].filter(isObject) } : {};
+    const rows = (key, scope) => scopes.includes(scope) && Array.isArray(payload[key]) ? { [key]: payload[key].filter(isObject).map(printableRecord) } : {};
     return { ...rows('refundNotices', 'refunds:read'), ...rows('disputes', 'disputes:read') };
 }
 

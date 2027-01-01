@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, refundNotices } from '../helpers/publicMoneyPayloads.js';
+import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
 
 vi.mock('@/lib/firebase.js', () => ({ db: {}, storage: {} }));
 const mockGetDoc = vi.fn();
@@ -226,6 +226,26 @@ describe('ShareView money protocol (#672)', () => {
         expect(screen.getByText('You confirmed you received this refund.')).toBeInTheDocument();
     });
 
+    it('shows an answer that was given in another tab once it rereads', async () => {
+        const answered = unavailablePayload({
+            refundNotices: [{ ...refundNotices[0], confirmation: 'confirmed_by_member' }],
+            disputes: [{ ...disputes[0], userReview: { state: 'approved_by_user' } }]
+        });
+        respond(ok(unavailablePayload()), ok(answered), ok(unavailablePayload()));
+        render(<ShareView />);
+        expect(await screen.findByRole('button', { name: 'Confirm Receipt' })).toBeInTheDocument();
+        await tryAgain();
+        expect(await screen.findByText('You confirmed you received this refund.')).toBeInTheDocument();
+        expect(screen.getByText('You approved this resolution.')).toBeInTheDocument();
+        ['Confirm Receipt', 'Approve'].forEach(name => expect(screen.queryByRole('button', { name })).not.toBeInTheDocument());
+
+        // The administrator sent the refund and the review back to the member.
+        await tryAgain();
+        expect(await screen.findByRole('button', { name: 'Confirm Receipt' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+        expect(screen.queryByText('You approved this resolution.')).not.toBeInTheDocument();
+    });
+
     it('does not reread after a refund report that failed', async () => {
         respond(ok(unavailablePayload()));
         const route = global.fetch;
@@ -259,6 +279,58 @@ describe('ShareView money protocol (#672)', () => {
             expectMoneyWithheld();
         });
     });
+
+    it.each([
+        ['network failure', () => Promise.reject(new TypeError('offline'))],
+        ['server error', () => failed(500)],
+        ['body that is not JSON', () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } })]
+    ])('can retry a first read that fails after a marked cached copy: %s', async (_name, response) => {
+        cached(unavailablePayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
+        respond();
+        resolver.mockImplementationOnce(async () => response()).mockImplementationOnce(async () => ok(availablePayload()));
+        render(<ShareView />);
+        expect(await screen.findByRole('heading', { name: LOAD_FAILURE })).toBeInTheDocument();
+        await tryAgain();
+        await expectMoneyShown();
+    });
+
+    it('still refuses a revoked link on a first read after a marked cached copy', async () => {
+        cached(unavailablePayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
+        respond(failed(403, { error: 'This link has been revoked.' }));
+        render(<ShareView />);
+        expect(await screen.findByText('This link has been revoked.')).toBeInTheDocument();
+    });
+
+    it('never goes blank, whichever one field is malformed', async () => {
+        const full = state => {
+            const payload = availablePayload({ financialState: state });
+            payload.paymentMethods = ['venmo', 'zelle', 'apple_cash', 'check', 'paypal', 'other'].map(type => ({ id: type, type, label: type,
+                name: 'n', email: 'e@example.com', phone: '1', address: 'a', handle: 'h', url: 'https://example.com', instructions: 'i' }));
+            payload.serviceCredits = { total: 1, items: [{ description: 'c', amount: 1 }] };
+            payload.disputes = [{ ...payload.disputes[0], proposedCorrection: 'p', evidence: [{ name: 'f', contentType: 'image/png' }] }];
+            return payload;
+        };
+        const places = (value, path = []) => value && typeof value === 'object'
+            ? Object.keys(value).flatMap(key => [[...path, key], ...places(value[key], [...path, key])]) : [];
+        const blank = [];
+        for (const state of ['available', 'unavailable']) {
+            for (const path of places(full(state))) {
+                for (const bad of [{ a: 1 }, [{ a: 1 }], null, 'x', 7]) {
+                    const payload = full(state);
+                    path.slice(0, -1).reduce((node, key) => node[key], payload)[path.at(-1)] = bad;
+                    respond(ok(payload));
+                    let page;
+                    try {
+                        page = render(<ShareView />);
+                        await act(async () => { await new Promise(resolve => setTimeout(resolve)); });
+                    } catch { /* A crash leaves the page blank, which the next line reports. */ }
+                    if (!page?.container.querySelector('h1')) blank.push(`${state} ${path.join('.')} = ${JSON.stringify(bad)}`);
+                    page?.unmount();
+                }
+            }
+        }
+        expect(blank).toEqual([]);
+    }, 60000);
 
     describe("today's unmarked traffic", () => {
         it('still renders from a fresh cache, counts once and makes no live read', async () => {

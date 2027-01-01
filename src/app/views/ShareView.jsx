@@ -206,8 +206,8 @@ export default function ShareView() {
 
     /**
      * Load the page, or read the source again (`reread`) for Try again and after a Refund
-     * Notice response. Only a versioned view rereads. A reread skips the cache, and when it
-     * fails the page shows no money, because what was on screen may be out of date.
+     * Notice response. Only a versioned view rereads. A reread skips the cache. When a
+     * versioned view cannot read, it shows no money and can try again.
      */
     async function loadShareData(reread = false) {
         const params = new URLSearchParams(window.location.search);
@@ -220,9 +220,11 @@ export default function ShareView() {
 
         const generation = ++view.current.generation;
         const isLatest = () => generation === view.current.generation;
+        // Today's traffic keeps its error page; a view that expects the protocol can try again.
+        const canRetry = () => reread || view.current.versioned;
         const failedRead = err => {
-            if (!reread) throw err;
-            console.error('Share page reread error:', err);
+            if (!canRetry()) throw err;
+            console.error('Share page read error:', err);
             return null;
         };
         if (reread) setRereading(true);
@@ -325,8 +327,8 @@ export default function ShareView() {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token })
                 }).catch(failedRead);
-                // A reread treats only a refused link as final; any other failure can be retried.
-                if (resp && !resp.ok && (!reread || LINK_REFUSED.includes(resp.status))) {
+                // For a view that can retry, only a refused link is final.
+                if (resp && !resp.ok && (!canRetry() || LINK_REFUSED.includes(resp.status))) {
                     const errData = await resp.json().catch(() => ({}));
                     if (!isLatest()) return;
                     setError(errData.error || 'This link is invalid or has been removed.');
@@ -955,9 +957,22 @@ function RefundNoticesSection({ notices, shareCtx, versioned, onResponded }) {
     );
 }
 
+/**
+ * The member's answer: the stored one, or the one just sent from this page. When a reread
+ * brings a different stored answer, that one wins; otherwise the answer just sent stays.
+ */
+function useStoredAnswer(stored) {
+    const [seen, setSeen] = useState(stored);
+    const [answer, setAnswer] = useState(stored);
+    if (stored !== seen) {
+        setSeen(stored);
+        setAnswer(stored);
+    }
+    return [answer, setAnswer];
+}
+
 function RefundNoticeCard({ notice, shareCtx, versioned, onResponded }) {
-    // Seed from the stored confirmation so a reloaded page reflects a past response.
-    const [confirmation, setConfirmation] = useState(notice.confirmation || null);
+    const [confirmation, setConfirmation] = useStoredAnswer(notice.confirmation || null);
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState(null);
     const created = notice.createdAt ? new Date(notice.createdAt).toLocaleDateString() : '';
@@ -1085,7 +1100,7 @@ function ShareDisputeCard({ dispute, shareCtx }) {
     // Only seed from terminal decisions — 'requested' is the actionable state, not a decision.
     const initialDecision = dispute.userReview && dispute.userReview.state !== 'requested'
         ? dispute.userReview.state : null;
-    const [decision, setDecision] = useState(initialDecision);
+    const [decision, setDecision] = useStoredAnswer(initialDecision);
     const d = dispute;
     const label = STATUS_LABELS[d.status] || d.status;
     const created = d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '';

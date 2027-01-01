@@ -29,6 +29,13 @@ describe('public money protocol (#672)', () => {
         expect(admitPublicShare(payload)).toEqual({ state: PUBLIC_MONEY.AVAILABLE, data: payload });
     });
 
+    it('does not withhold a household because a member has an empty name', () => {
+        const payload = availablePayload();
+        payload.linkedMembers[0].name = '';
+        payload.carriedItems.items.forEach(item => { if (item.memberName) item.memberName = ''; });
+        expect(admitPublicShare(payload).state).toBe(PUBLIC_MONEY.AVAILABLE);
+    });
+
     it('requires only the sections that the scopes grant', () => {
         const narrow = unavailablePayload({ financialState: 'available', scopes: ['refunds:read'] });
         const { state, data } = admitPublicShare(narrow);
@@ -46,6 +53,7 @@ describe('public money protocol (#672)', () => {
         ['missing member name', p => { delete p.memberName; }],
         ['missing year', p => { delete p.year; }],
         ['scopes that are not a list', p => { p.scopes = 'summary:read'; }],
+        ['member name that is not text', p => { p.summary.name = { text: 'A' }; }],
         ['missing summary', p => { delete p.summary; }],
         ['missing linked members', p => { delete p.linkedMembers; }],
         ['missing payment summary', p => { delete p.paymentSummary; }],
@@ -78,6 +86,16 @@ describe('public money protocol (#672)', () => {
         const { data } = admitPublicShare(unavailablePayload({ scopes, refundNotices: [null, 'x', { id: 'rn1' }] }));
         expect(data.refundNotices).toEqual([{ id: 'rn1' }]);
         expect(data).not.toHaveProperty('disputes');
+    });
+
+    it('keeps a history record but not a field the page cannot print', () => {
+        const payload = unavailablePayload({
+            refundNotices: [{ id: 'rn1', amount: 5, reason: { text: 'r' } }],
+            disputes: [{ id: 'd1', billName: ['n'], message: 'm', evidence: [null, { name: 'f', contentType: 7 }], userReview: 'x' }]
+        });
+        expect(admitPublicShare(payload).data).toMatchObject({ refundNotices: [{ id: 'rn1', amount: 5 }], disputes: [{ id: 'd1', message: 'm', evidence: [{}, { name: 'f' }] }] });
+        expect(admitPublicShare(payload).data.refundNotices[0]).not.toHaveProperty('reason');
+        expect(admitPublicShare(payload).data.disputes[0]).not.toHaveProperty('billName');
     });
 
     it('accepts no unmarked payload once the protocol is expected, and keeps earlier history when a read fails', () => {
