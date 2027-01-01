@@ -22,19 +22,20 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const isText = value => typeof value === 'string' && value.length > 0;
 const isLabel = value => isText(value) || Number.isFinite(value);
 const isMoney = value => typeof value === 'number' && Number.isFinite(value);
-const isRows = (value, check) => Array.isArray(value) && value.every(row => isObject(row) && check(row));
+const isPlain = value => value === undefined || value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+const isOptionalText = value => value === undefined || value === null || typeof value === 'string';
+/** Only plain values, except under the keys a check covers itself: printing an object would take the page down. */
+const isPlainRecord = (value, ...checked) => isObject(value) && Object.entries(value).every(([key, field]) => checked.includes(key) || isPlain(field));
+const isRows = (value, check, ...checked) => Array.isArray(value) && value.every(row => isPlainRecord(row, ...checked) && check(row));
 const hasMoney = (row, ...keys) => keys.every(key => isMoney(row[key]));
-// The page prints these. Printing an object or a list would take the whole page down.
-const isPrintable = value => value === undefined || value === null || typeof value === 'string' || Number.isFinite(value);
-const canPrint = (row, ...keys) => keys.every(key => isPrintable(row[key]));
 
-const isMemberSummary = value => isObject(value) && canPrint(value, 'name') && isLabel(value.memberId) && hasMoney(value, 'monthlyTotal', 'annualTotal')
-    && isRows(value.bills, bill => hasMoney(bill, 'monthlyAmount', 'canonicalAmount', 'monthlyShare', 'annualShare') && canPrint(bill, 'name', 'logo', 'website')
-        && Number.isSafeInteger(bill.splitCount) && bill.splitCount > 0);
+const isMemberSummary = value => isPlainRecord(value, 'bills') && isLabel(value.memberId) && hasMoney(value, 'monthlyTotal', 'annualTotal')
+    && isRows(value.bills, bill => hasMoney(bill, 'monthlyAmount', 'canonicalAmount', 'monthlyShare', 'annualShare')
+        && Number.isSafeInteger(bill.splitCount) && bill.splitCount > 0 && isOptionalText(bill.name));
 // An item listed under a member needs the member's name; the household's own items have none.
-const isCarriedItem = item => isMoney(item.amount) && canPrint(item, 'memberId', 'description', 'billName')
-    && (typeof item.memberName === 'string' || (canPrint(item, 'memberName') && (item.memberId == null || item.kind === 'credit' || item.kind === 'legacy')))
-    && (item.detail === undefined || isRows(item.detail, detail => isMoney(detail.amount) && canPrint(detail, 'description', 'billName', 'memberName')));
+const isCarriedItem = item => isMoney(item.amount)
+    && (typeof item.memberName === 'string' || item.memberId == null || item.kind === 'credit' || item.kind === 'legacy')
+    && (item.detail === undefined || isRows(item.detail, detail => isMoney(detail.amount)));
 
 /**
  * The money and payment sections of an available payload: the scope that grants each one,
@@ -43,20 +44,19 @@ const isCarriedItem = item => isMoney(item.amount) && canPrint(item, 'memberId',
  */
 const SECTIONS = [
     { key: 'summary', scope: 'summary:read', required: true, valid: isMemberSummary },
-    { key: 'linkedMembers', scope: 'summary:read', required: true, valid: value => isRows(value, isMemberSummary) },
+    { key: 'linkedMembers', scope: 'summary:read', required: true, valid: value => isRows(value, isMemberSummary, 'bills') },
     { key: 'paymentSummary', scope: 'summary:read', required: true,
-        valid: value => isObject(value) && hasMoney(value, 'combinedAnnualTotal', 'combinedMonthlyTotal', 'totalPaid', 'balanceRemaining') },
+        valid: value => isPlainRecord(value) && hasMoney(value, 'combinedAnnualTotal', 'combinedMonthlyTotal', 'totalPaid', 'balanceRemaining') },
     { key: 'serviceCredits', scope: 'summary:read', required: false,
-        valid: value => isObject(value) && isMoney(value.total) && isRows(value.items, item => isMoney(item.amount) && canPrint(item, 'description')) },
+        valid: value => isPlainRecord(value, 'items') && isMoney(value.total) && isRows(value.items, item => isMoney(item.amount)) },
     { key: 'carriedItems', scope: 'summary:read', required: false,
-        valid: value => isObject(value) && hasMoney(value, 'total', 'notApplied', 'remainingCredit', 'unusedCredit') && canPrint(value, 'fromYear') && isRows(value.items, isCarriedItem) },
+        valid: value => isPlainRecord(value, 'items') && hasMoney(value, 'total', 'notApplied', 'remainingCredit', 'unusedCredit') && isRows(value.items, isCarriedItem, 'detail') },
     { key: 'pendingCharges', scope: 'usageCharges:read', required: true,
-        valid: value => isObject(value) && isMoney(value.total) && isRows(value.charges, charge => isMoney(charge.amount) && canPrint(charge, 'description', 'incurredDate')) },
+        valid: value => isPlainRecord(value, 'charges') && isMoney(value.total) && isRows(value.charges, charge => isMoney(charge.amount)) },
     { key: 'paymentHistory', scope: 'payments:read', required: true,
-        valid: value => isObject(value) && isRows(value.payments, payment => isMoney(payment.amount) && (payment.method == null || typeof payment.method === 'string') && canPrint(payment, 'receivedAt')) },
+        valid: value => isPlainRecord(value, 'payments') && isRows(value.payments, payment => isMoney(payment.amount) && isOptionalText(payment.method)) },
     { key: 'paymentMethods', scope: 'paymentMethods:read', alsoScope: 'paymentLinks:read', required: true,
-        valid: value => isRows(value, method => typeof method.label === 'string'
-            && canPrint(method, 'id', 'type', 'name', 'email', 'phone', 'address', 'handle', 'url', 'instructions', 'qrCode')) }
+        valid: value => isRows(value, method => typeof method.label === 'string') }
 ];
 
 const hasIdentity = payload => isText(payload.memberName) && isLabel(payload.year) && isLabel(payload.memberId)
@@ -85,7 +85,7 @@ function classify(payload, requireProtocol) {
 
 /** Drop the fields of a history record that the page cannot print, and keep the record. */
 function printableRecord({ evidence, userReview, ...fields }) {
-    const kept = Object.fromEntries(Object.entries(fields).filter(([, value]) => isPrintable(value) || typeof value === 'boolean'));
+    const kept = Object.fromEntries(Object.entries(fields).filter(([, value]) => isPlain(value)));
     if (isObject(userReview)) kept.userReview = userReview;
     // Opening a file sends its position in this list, so an unreadable entry keeps its place.
     if (Array.isArray(evidence)) kept.evidence = evidence.map(file => isObject(file) ? Object.fromEntries(Object.entries(file).filter(([, value]) => typeof value === 'string')) : {});

@@ -246,6 +246,12 @@ export default function ShareView() {
             } catch (err) {
                 if (err.code !== 'permission-denied') throw err;
             }
+            // A cached copy cannot prove that its versioned money is current (#671), so it
+            // counts as a cache miss. It only tells this view to expect the protocol.
+            if (publicDoc && publicDoc.exists() && hasMoneyProtocol(publicDoc.data())) {
+                view.current.versioned = true;
+                publicDoc = null;
+            }
             let cacheValid = false;
             if (publicDoc && publicDoc.exists()) {
                 const cachedData = publicDoc.data();
@@ -289,13 +295,6 @@ export default function ShareView() {
             // more refundable credit than the household has. Resolve it through the
             // deployed projection instead of rendering it; the resolver rewrites it.
             if (cacheValid && publicDoc.data().carriedItems && publicDoc.data().carriedItems.unusedCredit === undefined) {
-                cacheValid = false;
-            }
-
-            // A cached copy cannot prove that its versioned money is current (#671), so
-            // it only tells this view to expect the protocol from the live response.
-            if (publicDoc && publicDoc.exists() && hasMoneyProtocol(publicDoc.data())) {
-                view.current.versioned = true;
                 cacheValid = false;
             }
 

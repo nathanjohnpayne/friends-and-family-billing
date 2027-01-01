@@ -3,7 +3,7 @@
  * each test injects the resolver responses and drives the real component.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
 
@@ -294,6 +294,13 @@ describe('ShareView money protocol (#672)', () => {
         await expectMoneyShown();
     });
 
+    it('reads the source when a marked cached copy is itself malformed', async () => {
+        cached({ ...unavailablePayload(), scopes: {}, carriedItems: 'x' });
+        respond(ok(availablePayload()));
+        render(<ShareView />);
+        await expectMoneyShown();
+    });
+
     it('still refuses a revoked link on a first read after a marked cached copy', async () => {
         cached(unavailablePayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
         respond(failed(403, { error: 'This link has been revoked.' }));
@@ -306,7 +313,7 @@ describe('ShareView money protocol (#672)', () => {
             const payload = availablePayload({ financialState: state });
             payload.paymentMethods = ['venmo', 'zelle', 'apple_cash', 'check', 'paypal', 'other'].map(type => ({ id: type, type, label: type,
                 name: 'n', email: 'e@example.com', phone: '1', address: 'a', handle: 'h', url: 'https://example.com', instructions: 'i' }));
-            payload.serviceCredits = { total: 1, items: [{ description: 'c', amount: 1 }] };
+            payload.serviceCredits = { total: 1, items: [{ billName: 'b', reason: 'r', amount: 1 }] };
             payload.disputes = [{ ...payload.disputes[0], proposedCorrection: 'p', evidence: [{ name: 'f', contentType: 'image/png' }] }];
             return payload;
         };
@@ -315,7 +322,7 @@ describe('ShareView money protocol (#672)', () => {
         const blank = [];
         for (const state of ['available', 'unavailable']) {
             for (const path of places(full(state))) {
-                for (const bad of [{ a: 1 }, [{ a: 1 }], null, 'x', 7]) {
+                for (const bad of [{ toString: null }, null, 'x', 7]) {
                     const payload = full(state);
                     path.slice(0, -1).reduce((node, key) => node[key], payload)[path.at(-1)] = bad;
                     respond(ok(payload));
@@ -323,6 +330,11 @@ describe('ShareView money protocol (#672)', () => {
                     try {
                         page = render(<ShareView />);
                         await act(async () => { await new Promise(resolve => setTimeout(resolve)); });
+                        // Open everything, and fail each logo lookup so that it falls back to initials.
+                        page.container.querySelectorAll('button').forEach(button => {
+                            if (!/confirm receipt|not received|approve|reject|try again|copy/i.test(button.textContent)) fireEvent.click(button);
+                        });
+                        [1, 2].forEach(() => page.container.querySelectorAll('img').forEach(img => fireEvent.error(img)));
                     } catch { /* A crash leaves the page blank, which the next line reports. */ }
                     if (!page?.container.querySelector('h1')) blank.push(`${state} ${path.join('.')} = ${JSON.stringify(bad)}`);
                     page?.unmount();
