@@ -79,6 +79,20 @@ describe('invoice helpers', () => {
         expect(body).toContain('Internet');
     });
 
+    it('the full variant names the household contact and the other members, without hierarchy wording (#552)', () => {
+        const household = [
+            { id: 1, name: 'Alice', email: 'a@b.com', linkedMembers: [2] },
+            { id: 2, name: 'Bob', email: '', linkedMembers: [] },
+            { id: 3, name: 'Carol', email: '', linkedMembers: [] }
+        ];
+        const full = id => buildInvoiceBody(getInvoiceSummaryContext(household, bills, [], id, year, {}), 'full', '', 'email');
+        expect(full(1)).toContain('Household contact: Alice');
+        expect(full(1)).toContain('Other members: Bob');
+        expect(full(3)).toContain('Member: Carol');
+        expect(full(3)).not.toContain('Household contact');
+        for (const id of [1, 3]) expect(full(id)).not.toMatch(/primary|linked|parent|child|family member/i);
+    });
+
     it('context includes balance when partially paid', () => {
         const payments = [{ id: 'payment-1', memberId: 1, amount: 300, method: 'cash' }];
         const ctx = getInvoiceSummaryContext(members, bills, payments, 1, year, {});

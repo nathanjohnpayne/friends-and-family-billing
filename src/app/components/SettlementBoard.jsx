@@ -5,35 +5,17 @@
 import { useState } from 'react';
 import { calculateAnnualSummary, getHouseholdFinancials, getHouseholdRecordedRefund, isLinkedToAnyone } from '../../lib/calculations.js';
 import { isActionableReview } from '../../lib/validation.js';
-import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
+import { formatAnnualSummaryCurrency } from '../../lib/formatting.js';
 import StatusBadge, { StatusGlyph } from './StatusBadge.jsx';
 import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from './ActionMenu.jsx';
 import CompanyLogo from './CompanyLogo.jsx';
+import { MemberAvatar, joinFirstNames } from './MemberIdentity.jsx';
 import { getHouseholdMemberIds, getHouseholdName } from '../../lib/household.js';
 import Dialog from './Dialog.jsx';
 import FinancialUnavailable from './FinancialUnavailable.jsx';
 import { getHouseholdFinancialAvailability, FINANCIAL_UNAVAILABLE } from '../../lib/financial-availability.js';
 import { useFinancialAccess } from '../hooks/useFinancialAccess.js';
 import { projectHouseholdDisplay } from '../../lib/financial-display.js';
-
-/** Avatar with Gravatar fallback: manual upload → Gravatar → initials. */
-function MemberAvatar({ member }) {
-    const [gravatarFailed, setGravatarFailed] = useState(false);
-    if (member.avatar) {
-        return <img src={member.avatar} alt={member.name} className="settlement-avatar-img" />;
-    }
-    const gravatarUrl = getGravatarUrl(member.email);
-    if (gravatarUrl && !gravatarFailed) {
-        return <img src={gravatarUrl} alt={member.name} className="settlement-avatar-img" onError={() => setGravatarFailed(true)} />;
-    }
-    return <span className="settlement-avatar-initials">{getInitials(member.name)}</span>;
-}
-
-/** First names as a phrase: "Ada", "Ada & Tobi", "Ada, Tobi & Zara". */
-function joinFirstNames(members) {
-    const names = members.map(m => String(m.name || '').trim().split(/\s+/)[0]);
-    return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' & ' + names[names.length - 1];
-}
 
 /**
  * One member's own figures, read from the same authority as the household's.
