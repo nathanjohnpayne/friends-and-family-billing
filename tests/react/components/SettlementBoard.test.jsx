@@ -1220,6 +1220,15 @@ describe('SettlementBoard — households of peers (#554)', () => {
             expect(within(cardOf('Sam')).getByText('$0.02 refund reported not received')).toBeInTheDocument();
         });
 
+        it('gives no amount when the reported refund has an unusable stored amount', () => {
+            board({ ...paid, creditAdjustments: [{ ...refundRow, amount: '25' }] }, reopened);
+            const sam = within(cardOf('Sam'));
+            expect(sam.getByText('Refund reported not received')).toBeInTheDocument();
+            expect(sam.queryByText(/\$0\.00 refund reported/)).not.toBeInTheDocument();
+            expandCard('Sam');
+            expect(within(cardOf('Sam')).queryByRole('button', { name: 'Issue Refund' })).not.toBeInTheDocument();
+        });
+
         it('withholds it even when the household holds more credit than the reported refund', () => {
             board({ ...paid, payments: [{ id: 'p3', memberId: 3, amount: 900 }] }, reopened);
             expandCard('Sam');

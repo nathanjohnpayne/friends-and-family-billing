@@ -138,7 +138,8 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
         // Refunds of this household with an active not-received report (ADR 0003). The
         // caller's reopened set decides; a closed year passes none.
         // The amount is projected like every other figure here, so the pill agrees with
-        // the credit the report re-opens.
+        // the credit the report re-opens. A malformed stored amount fails that projection
+        // and leaves no total, so the pill then states the report without an amount.
         const reopenedRows = creditAdjustments.filter(row => row && reopenedAdjustmentIds?.has(row.id));
         const reopenedRefund = {
             has: getHouseholdRecordedRefund(member, reopenedRows).has,
@@ -536,7 +537,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                         {refundWithheld && (
                             <span className="settlement-card-pill settlement-card-pill--reopened">
                                 <StatusGlyph status="credit" />
-                                {formatAnnualSummaryCurrency(reopenedRefund.total)} refund reported not received
+                                {reopenedRefund.total === undefined ? 'Refund' : formatAnnualSummaryCurrency(reopenedRefund.total) + ' refund'} reported not received
                             </span>
                         )}
                     </div>
