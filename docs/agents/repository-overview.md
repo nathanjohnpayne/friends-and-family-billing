@@ -108,7 +108,7 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 │   ├── index.js                   # Cloud Functions v2 entry point (sendEmail, resolveShareToken, submitDispute, etc.)
 │   ├── money.mjs                  # Unused ADR 0010 exact rational math and generic cent allocator
 │   ├── money.js                   # Node 24 CJS entry for money.mjs (no top-level await)
-│   ├── household-money.mjs        # Exact household sources, holds, carry and review money edges
+│   ├── household-money.mjs        # Exact household sources, holds, carry and review money edges; public payload and digest input (unused until #676)
 │   ├── household-money.js         # Node 24 CJS entry for household-money.mjs
 │   ├── billing.js                 # Shared billing utilities for Cloud Functions
 │   └── package.json               # Cloud Functions dependencies (firebase-admin, firebase-functions, resend)

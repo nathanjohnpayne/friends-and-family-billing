@@ -671,3 +671,271 @@ export function projectHouseholdPreviewMoney(source, member, nextBills, openingS
             component: 'preview', recordId: member.id, field: 'amount', observedType: 'number', message: error.message }] };
     }
 }
+
+// ─── Public money payload (#673, ADR 0010 § Public compatibility) ───────────────────
+// Unused in production until #676: both public writers stay legacy and unversioned.
+
+/** Version of the public money payload. The share page accepts no other. */
+export const MONEY_PROJECTION_VERSION = 1;
+
+/**
+ * An ACTIVE, UNRESOLVED `not_received` is the only refund-notice state that is
+ * actionable for the administrator (ADR 0003). Once the admin resolves it
+ * (re-send / cancel / dismiss-with-reason) it is no longer active.
+ * @param {{ kind?: string, confirmation?: string, resolution?: Object|null }} notice
+ * @returns {boolean}
+ */
+export function isActiveNotReceived(notice) {
+    if (!notice || notice.kind !== 'refund_notice') return false;
+    if (notice.confirmation !== 'not_received') return false;
+    return !notice.resolution;
+}
+
+/**
+ * The set of `creditAdjustmentId`s whose household credit is RE-OPENED by an
+ * active, unresolved `not_received` report (ADR 0003). Recording a refund
+ * optimistically cleared the credit (#318), but the member says the money never
+ * arrived, so that disposition must stop counting and the credit is owed again
+ * until the administrator resolves it (re-send / cancel / dismiss). The
+ * settlement layer excludes these adjustments so Net Contribution rises back and
+ * the credit reappears.
+ *
+ * This is the OPEN-year correction only. A closed year is corrected forward
+ * (ADR 0007), so callers pass an empty set (or skip the re-open) for read-only
+ * years rather than reanimating a frozen ledger.
+ *
+ * @param {Array} refundNotices
+ * @returns {Set<string>}
+ */
+export function reopenedCreditAdjustmentIds(refundNotices) {
+    const ids = new Set();
+    (refundNotices || []).forEach(notice => {
+        if (isActiveNotReceived(notice) && notice.creditAdjustmentId) {
+            ids.add(notice.creditAdjustmentId);
+        }
+    });
+    return ids;
+}
+
+/** Year status -> reopening context; undefined when the status or the notices are not known. */
+function reopeningContext(status, refundNotices) {
+    if (!Array.isArray(refundNotices)) return undefined;
+    if (status === 'closed' || status === 'archived') return null;
+    return status === 'open' || status === 'settling' ? reopenedCreditAdjustmentIds(refundNotices) : undefined;
+}
+
+/** All five arrays, holding records: the authority reads a missing array as empty, which a public page must not. */
+const isCompleteSource = source => ['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments']
+    .every(field => Array.isArray(source[field]) && source[field].every(row => row && typeof row === 'object'))
+    && [...source.familyMembers.map(row => row.linkedMembers), ...source.bills.map(row => row.members)].every(ids => ids == null || Array.isArray(ids));
+
+/** Public text only: a stray nested value must never reach the page or withhold a household's money. */
+const text = (value, fallback = '') => (typeof value === 'string' && value) || fallback;
+/** Uploaded images only, as sanitizeImageSrc in src/lib/formatting.js allows. */
+const image = value => /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(text(value)) ? value : '';
+const ordinal = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+
+/**
+ * One member's bill lines. They are display lines that ADR 0010 keeps independent of the
+ * household subtotal (#620), so each figure is the exact share rounded once. There is one
+ * line per assignment, as the authority counts them, so the exact lines add up to G.
+ */
+function publicMemberSummary(bills, member) {
+    const money = value => snapshotDollars(q(value), member.id);
+    const monthly = value => multiplyExact(value, rational(1n, 12n));
+    const shares = [];
+    const lines = bills.flatMap(bill => (bill.members || []).filter(id => String(id) === String(member.id)).map(() => {
+        const perYear = bill.billingFrequency === 'annual';
+        const amount = exact(bill.amount);
+        const annual = perYear ? amount : multiplyExact(amount, rational(12n));
+        const share = divideExact(annual, rational(BigInt(bill.members.length)));
+        shares.push(share);
+        return { billId: bill.id, name: text(bill.name), logo: image(bill.logo), website: text(bill.website),
+            monthlyAmount: money(monthly(annual)), billingFrequency: perYear ? 'annual' : 'monthly',
+            canonicalAmount: bill.amount, splitCount: bill.members.length,
+            monthlyShare: money(monthly(share)), annualShare: money(share) };
+    }));
+    const total = sum(shares);
+    return { name: text(member.name), memberId: member.id, monthlyTotal: money(monthly(total)), annualTotal: money(total), bills: lines };
+}
+
+/** Enabled methods with a fixed set of fields. A QR image stays in publicQrCodes. */
+function publicPaymentMethods(methods) {
+    return (Array.isArray(methods) ? methods : []).filter(method => method?.enabled).map(method => ({
+        id: Number.isFinite(method.id) ? method.id : text(method.id), enabled: true, preferred: Boolean(method.preferred),
+        hasQrCode: Boolean(method.qrCode || method.hasQrCode),
+        ...Object.fromEntries(['type', 'label', 'name', 'email', 'phone', 'address', 'handle', 'url', 'instructions']
+            .map(field => [field, text(method[field])])) }));
+}
+
+/**
+ * The money sections that the scopes grant, from one successful projection. Projected rows
+ * keep the order of the admitted records, so each row reads its public text by position and
+ * the private ids stay behind.
+ */
+function publicSections(source, member, projection, reopened, granted, paymentMethods) {
+    const { G, S, O, P, R, B, N, U, invoice, owed, balance, credit, rows } = projection;
+    const money = cents => snapshotDollars(cents, member.id);
+    const admitted = admit(source, member, reopened);
+    const people = new Map(source.familyMembers.map(row => [String(row.id), row]));
+    const sections = {};
+    if (granted.includes('summary:read')) {
+        sections.summary = publicMemberSummary(source.bills, member);
+        sections.linkedMembers = idsFor(member).slice(1).map(id => people.get(String(id))).filter(Boolean)
+            .map(linked => publicMemberSummary(source.bills, linked));
+        sections.paymentSummary = {
+            combinedAnnualTotal: money(invoice),
+            combinedMonthlyTotal: money(q(rational(BigInt(invoice), 1200n))),
+            usageChargesBilled: money(B),
+            totalOwed: money(owed),
+            paymentsReceived: money(P),
+            refundsAndCarryForwards: money(R),
+            totalPaid: money(N),
+            balanceRemaining: money(balance) };
+        if (S > 0) {
+            const credits = new Map(admitted.S.map(record => [String(record.id), record]));
+            const names = new Map(source.bills.map(bill => [String(bill.id), text(bill.name)]));
+            sections.serviceCredits = { total: money(S), items: rows.service.map(group => {
+                const record = credits.get(group.sourceIds[0]);
+                return { reason: text(record.reason), billName: names.get(String(record.billId)) || '', amount: money(group.cents) };
+            }) };
+        }
+        const line = (row, record, memberId) => ({ memberId, memberName: memberId === null ? null : text(people.get(String(memberId))?.name),
+            kind: text(record.kind, 'service_credit'), basis: text(record.basis, null), billName: text(record.billName, null),
+            description: text(record.description), amount: money(row.cents) });
+        const items = rows.opening.flatMap((seed, seedIndex) => {
+            const record = admitted.O[seedIndex];
+            if (seed.opaque) return [{ kind: 'legacy', description: 'Carried from ' + text(record.fromYear, 'previous year'), amount: money(seed.cents) }];
+            return seed.items.map((item, index) => ({ ...line(item, record.items[index], record.items[index].memberId ?? record.memberId),
+                detail: (item.detail || []).map((detail, position) => {
+                    const origin = record.items[index].detail[position];
+                    return line(detail, origin, origin.memberId ?? null);
+                }) }));
+        });
+        if (O !== 0 || items.length) {
+            // notApplied is the whole floor remainder, U included (specs/sharing.md).
+            sections.carriedItems = { fromYear: text(admitted.O[0].fromYear, null), notApplied: money(integerSum(invoice, -G, S, -O)),
+                remainingCredit: money(Math.min(U, credit)), unusedCredit: money(U), total: money(O), items };
+        }
+    }
+    // #672 accepts payment methods under either of these scopes.
+    if (granted.includes('paymentMethods:read') || granted.includes('paymentLinks:read')) {
+        sections.paymentMethods = publicPaymentMethods(paymentMethods);
+    }
+    if (granted.includes('usageCharges:read')) {
+        // The token member's own charges only (ADR 0005), from the household's allocated rows.
+        let running = 0;
+        const charges = rows.deferred.map((row, index) => ({ row, record: admitted.deferred[index] }))
+            .filter(({ record }) => record.memberId === member.id)
+            .sort((a, b) => ordinal(text(a.record.incurredDate), text(b.record.incurredDate)))
+            .map(({ row, record }) => {
+                running = integerSum(running, row.cents);
+                return { id: record.id, description: text(record.description), amount: money(row.cents),
+                    incurredDate: text(record.incurredDate), runningTotal: money(running) };
+            });
+        sections.pendingCharges = { charges, total: money(running), count: charges.length };
+    }
+    if (granted.includes('payments:read')) {
+        const payments = rows.payments.map((row, index) => ({ row, record: admitted.P[index] }))
+            .filter(({ row }) => row.publicVisible)
+            .sort((a, b) => ordinal(text(b.record.receivedAt), text(a.record.receivedAt)))
+            .map(({ row, record }) => ({ id: record.id, date: text(record.receivedAt), amount: money(row.cents), method: text(record.method, 'other') }));
+        sections.paymentHistory = { payments, count: payments.length };
+    }
+    return sections;
+}
+
+/**
+ * Serialize one household's public money for a share link, from exactly one
+ * projectHouseholdMoney result. The output carries no hold, cause, digest or private id.
+ *
+ * Anything that stops a complete projection gives the complete unavailable payload, which
+ * has identity, scopes and history and no money key: a held household, a source without all
+ * five arrays of records, an unknown year status, or notices that are missing, loading or failed.
+ * Pass an array of notices only after a successful read; never replace a failed one by [].
+ *
+ * @param {Object} source  the five raw arrays of one year snapshot
+ * @param {Object} context
+ * @param {*} context.memberId  the member the link belongs to
+ * @param {string} context.ownerId
+ * @param {{ id: string, label?: string, status: string }} context.year  read with the source
+ * @param {string[]} context.scopes  the live token's scopes
+ * @param {Array} context.refundNotices  the household's complete Refund Notices, used only for reopening
+ * @param {Array} [context.paymentMethods]  the year's payment method settings
+ * @param {{ refundNotices?: Array, disputes?: Array }} [context.history]  records already projected
+ *   for the member (filterMemberRefundNotices, projectMemberDisputes), each kept only under its scope
+ * @returns {Object|null} null when the year has no such member, so there is no identity to show
+ */
+export function buildPublicMoneyPayload(source, { memberId, ownerId, year, scopes, refundNotices, paymentMethods, history }) {
+    const member = Array.isArray(source?.familyMembers) ? source.familyMembers.find(row => row?.id === memberId) : undefined;
+    if (!member) return null;
+    const granted = Array.isArray(scopes) ? [...scopes] : [];
+    const payload = (financialState, sections) => ({ memberName: text(member.name), memberId, billingYearId: year.id,
+        year: year.label || year.id, ownerId, scopes: granted, moneyProjectionVersion: MONEY_PROJECTION_VERSION, financialState, ...sections,
+        ...(granted.includes('refunds:read') && Array.isArray(history?.refundNotices) ? { refundNotices: history.refundNotices } : {}),
+        ...(granted.includes('disputes:read') && Array.isArray(history?.disputes) ? { disputes: history.disputes } : {}) });
+    const reopened = reopeningContext(year.status, refundNotices);
+    if (!isCompleteSource(source) || reopened === undefined) return payload('unavailable');
+    const projection = projectHouseholdMoney(source, member, { reopenedAdjustmentIds: reopened });
+    if (!projection.ok) return payload('unavailable');
+    try {
+        return payload('available', publicSections(source, member, projection, reopened, granted, paymentMethods));
+    } catch (error) {
+        // Cents that dollars cannot state exactly are as unusable as a hold.
+        if (!(error instanceof MoneyIntegrityError)) throw error;
+        return payload('unavailable');
+    }
+}
+
+/** ADR 0010 § Public cache admission protocol: part of every digest, so a protocol change invalidates it. */
+const ADMISSION_PROTOCOL = 'share-cache-admission/v1';
+/** The only envelope fields outside the digest. Changing this list needs an owner decision. */
+const DIGEST_EXCLUSIONS = ['accessCount', 'lastAccessedAt', 'paymentMethods', 'updatedAt'];
+const DIGEST_FIELDS = ['billingYearId', 'carriedItems', 'disputes', 'expiresAt', 'financialState', 'linkedMembers', 'memberId',
+    'memberName', 'moneyProjectionVersion', 'ownerId', 'paymentHistory', 'paymentSummary', 'pendingCharges', 'refundNotices',
+    'revoked', 'scopes', 'serviceCredits', 'summary', 'year'];
+
+const invalidEnvelope = message => { throw new MoneyIntegrityError('INVALID_ENVELOPE', message); };
+
+/** A writer holds an expiry as a Date and reads it back as a Firestore Timestamp: one text for both. */
+function instant(value) {
+    if (Object.prototype.toString.call(value) === '[object Date]') {
+        const seconds = Math.floor(value.getTime() / 1000);
+        return { seconds, nanoseconds: (value.getTime() - seconds * 1000) * 1e6 };
+    }
+    return typeof value?.toDate === 'function' ? { seconds: value.seconds, nanoseconds: value.nanoseconds } : null;
+}
+
+/** Canonical text of one value: sorted keys, kept array order, numbers as JSON prints them. */
+function canonical(value) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return JSON.stringify(value);
+    if (Array.isArray(value)) return '[' + Array.from(value, canonical).join(',') + ']';
+    const time = instant(value);
+    if (time) {
+        if (!Number.isSafeInteger(time.seconds) || !Number.isSafeInteger(time.nanoseconds)) invalidEnvelope('Invalid time in the public envelope');
+        return 'time(' + time.seconds + ',' + time.nanoseconds + ')';
+    }
+    const prototype = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+    const isPlain = prototype === null || (prototype !== undefined && Object.getPrototypeOf(prototype) === null);
+    if (!isPlain) invalidEnvelope('Unsupported value in the public envelope');
+    return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
+}
+
+/**
+ * The exact text to hash (UTF-8, SHA-256) as the private payload digest of one public
+ * envelope: the payload, plus the cached document's `expiresAt` and `revoked`. A schema
+ * field that is not there is written as absent, which differs from null, empty and zero.
+ * An unknown field or an unsupported value throws instead of being left out.
+ * The result holds household money and belongs to the server; never publish or log it.
+ */
+export function publicMoneyDigestInput(envelope) {
+    Object.keys(envelope).forEach(key => {
+        if (!DIGEST_FIELDS.includes(key) && !DIGEST_EXCLUSIONS.includes(key)) invalidEnvelope('Unknown field in the public envelope: ' + key);
+    });
+    return [ADMISSION_PROTOCOL, ...DIGEST_FIELDS.map(key => {
+        if (!Object.hasOwn(envelope, key)) return key + '=absent';
+        // Scopes are a set: their order grants nothing and must not force a projection.
+        const value = key === 'scopes' && Array.isArray(envelope.scopes) ? [...envelope.scopes].sort() : envelope[key];
+        return key + '=' + canonical(value);
+    })].join('\n');
+}

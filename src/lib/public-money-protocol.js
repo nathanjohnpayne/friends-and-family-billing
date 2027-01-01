@@ -1,12 +1,14 @@
+import { MONEY_PROJECTION_VERSION } from './household-money.js';
+
 /**
  * The public money protocol, consumer side (#672, ADR 0010 § Public compatibility).
  *
- * No writer emits the two markers yet: the serializer (#673) and the writers' activation
- * (#676) come later. A response without either marker is today's traffic and is never
+ * No writer emits the two markers yet: buildPublicMoneyPayload (#673) builds them, and the
+ * writers start to use it in #676. A response without either marker is today's traffic and is never
  * validated or changed here. This checks the shape the page needs to render money safely.
  * It is not a second money authority: whether a household is held is the server's answer.
  */
-export const MONEY_PROJECTION_VERSION = 1;
+export { MONEY_PROJECTION_VERSION };
 
 /** How the share page may use one response. Only `legacy` and `available` may show money. */
 export const PUBLIC_MONEY = {
@@ -39,14 +41,15 @@ const isCarriedItem = item => isMoney(item.amount)
 
 /**
  * The money and payment sections of an available payload: the scope that grants each one,
- * whether that scope makes it required, and the shape the page reads. #673's serializer
- * must satisfy this table and extends it when it adds a field the page renders.
+ * whether that scope makes it required, and the shape the page reads. Extend it when
+ * buildPublicMoneyPayload gains a field.
  */
 const SECTIONS = [
     { key: 'summary', scope: 'summary:read', required: true, valid: isMemberSummary },
     { key: 'linkedMembers', scope: 'summary:read', required: true, valid: value => isRows(value, isMemberSummary, 'bills') },
     { key: 'paymentSummary', scope: 'summary:read', required: true,
-        valid: value => isPlainRecord(value) && hasMoney(value, 'combinedAnnualTotal', 'combinedMonthlyTotal', 'totalPaid', 'balanceRemaining') },
+        valid: value => isPlainRecord(value) && hasMoney(value, 'combinedAnnualTotal', 'combinedMonthlyTotal',
+            'usageChargesBilled', 'totalOwed', 'paymentsReceived', 'refundsAndCarryForwards', 'totalPaid', 'balanceRemaining') },
     { key: 'serviceCredits', scope: 'summary:read', required: false,
         valid: value => isPlainRecord(value, 'items') && isMoney(value.total) && isRows(value.items, item => isMoney(item.amount)) },
     { key: 'carriedItems', scope: 'summary:read', required: false,

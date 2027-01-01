@@ -1373,6 +1373,7 @@ describe('resolveShareToken — household rounding and writer/cache parity (#620
 // Exercise the source CommonJS entry with the same frontend vectors.
 require('./money-vectors.cjs')(require('../functions/money.js'), { describe, it, assert });
 require('./household-money-vectors.cjs')(require('../functions/household-money.js'), { describe, it, assert });
+require('./public-money-vectors.cjs')(require('../functions/household-money.js'), { describe, it, assert });
 
 // ──────────────── year-document writer guard (#615) ───────────────────────
 //
@@ -1644,6 +1645,39 @@ describe('client and Functions agree on the carried-credit formula (#688)', () =
             assert.deepEqual(client.buildCarryMoneySnapshot(source, options), functions.buildCarryMoneySnapshot(source, options), 'run ' + run);
         }
         assert.ok(unused > 50, String(unused));
+    });
+
+    it('serializes identical public payloads and digest inputs from both entry points (#673)', async () => {
+        const client = await import('../src/lib/household-money.js');
+        const functions = require('../functions/household-money.js');
+        const { cases } = require('./public-money-vectors.cjs');
+        const next = lcg(0x673);
+        const states = { available: 0, unavailable: 0 };
+        const compare = (source, context, label) => {
+            const a = client.buildPublicMoneyPayload(source, context);
+            const b = functions.buildPublicMoneyPayload(source, context);
+            assert.equal(JSON.stringify(a), JSON.stringify(b), label);
+            const validity = { expiresAt: new Date(1798761600123), revoked: false };
+            const text = client.publicMoneyDigestInput({ ...a, ...validity });
+            assert.equal(text, functions.publicMoneyDigestInput({ ...b, ...validity }), label);
+            // The cached document holds a Firestore Timestamp where the writer had a Date.
+            assert.equal(text, functions.publicMoneyDigestInput({ ...b, ...validity, expiresAt: Timestamp.fromDate(validity.expiresAt) }), label);
+            states[a.financialState]++;
+            return a;
+        };
+        [...cases.available, ...cases.unavailable].forEach(({ name, source, context }) => compare(source, context, name));
+        for (let run = 0; run < 300; run++) {
+            const source = generateYear(next);
+            const memberId = source.familyMembers[next(source.familyMembers.length)].id;
+            const year = { id: '2026', status: ['open', 'settling', 'closed', 'archived'][next(4)] };
+            const refundNotices = source.creditAdjustments.filter(() => next(2)).map((row) => ({ kind: 'refund_notice', memberId: row.memberId, creditAdjustmentId: row.id, confirmation: 'not_received', resolution: null }));
+            const payload = compare(source, { memberId, ownerId: 'owner', year, refundNotices, scopes: ['summary:read', 'usageCharges:read', 'payments:read'] }, 'run ' + run);
+            const reopened = ['closed', 'archived'].includes(year.status) ? null : new Set(refundNotices.map((row) => row.creditAdjustmentId));
+            const authority = functions.projectHouseholdMoney(source, source.familyMembers.find((row) => row.id === memberId), { reopenedAdjustmentIds: reopened });
+            assert.deepEqual(['combinedAnnualTotal', 'usageChargesBilled', 'totalOwed', 'paymentsReceived', 'refundsAndCarryForwards', 'totalPaid', 'balanceRemaining'].map((field) => payload.paymentSummary[field]),
+                ['invoice', 'B', 'owed', 'P', 'R', 'N', 'balance'].map((field) => authority[field] / 100), 'run ' + run);
+        }
+        assert.ok(states.available > 300 && states.unavailable >= cases.unavailable.length, JSON.stringify(states));
     });
 
     it('both share writers state the same carried figures, and they match the authority in whole-cent households', async () => {
