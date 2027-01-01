@@ -302,6 +302,8 @@ export default function DashboardView() {
                     const entry = service.issueRefund(data);
                     showToast('Refund recorded');
                     const member = familyMembers.find(m => m.id === data.memberId);
+                    // The state issueRefund left behind, so the link's source holds this refund.
+                    const recorded = service.getState();
                     issueRefundNotice({
                         userId: user ? user.uid : '',
                         memberId: data.memberId,
@@ -313,11 +315,13 @@ export default function DashboardView() {
                         method: entry.method,
                         reason: entry.reason,
                         creditAdjustmentId: entry.id,
-                        familyMembers,
-                        bills,
-                        payments,
-                        activeYear,
-                        settings: service.getState().settings || {},
+                        familyMembers: recorded.familyMembers,
+                        bills: recorded.bills,
+                        payments: recorded.payments,
+                        creditAdjustments: recorded.creditAdjustments,
+                        owedAdjustments: recorded.owedAdjustments,
+                        activeYear: recorded.activeYear,
+                        settings: recorded.settings || {},
                     }, { createShareLink })
                         .then(notice => {
                             if (notice && notice.emailError) {

@@ -35,6 +35,8 @@ import { buildRefundNoticeDoc, buildRefundNoticeEmail } from './refundNotice.js'
  * @param {Array}  opts.familyMembers
  * @param {Array}  opts.bills
  * @param {Array}  opts.payments
+ * @param {Array}  opts.creditAdjustments — after the refund was recorded, so it holds the refund
+ * @param {Array}  opts.owedAdjustments
  * @param {Object} opts.activeYear
  * @param {Object} opts.settings
  * @param {Object} [deps]
@@ -56,6 +58,8 @@ export async function issueRefundNotice({
     familyMembers,
     bills,
     payments,
+    creditAdjustments,
+    owedAdjustments,
     activeYear,
     settings,
 }, { createShareLink = createAndPruneShareLink } = {}) {
@@ -84,6 +88,8 @@ export async function issueRefundNotice({
             familyMembers,
             bills,
             payments,
+            creditAdjustments,
+            owedAdjustments,
             activeYear,
             settings,
         });

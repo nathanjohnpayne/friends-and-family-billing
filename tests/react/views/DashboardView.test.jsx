@@ -504,6 +504,25 @@ describe('DashboardView', () => {
         }
     });
 
+    it('issues the Refund Notice from the state the refund left behind (#674)', async () => {
+        mockIssueRefundNotice.mockClear();
+        const user = userEvent.setup();
+        const payments = [{ id: 'source-19', memberId: 1, amount: 600 }, { id: 'source-20', memberId: 2, amount: 668.98 }];
+        const refund = { id: 'cadj_2', memberId: 2, amount: 68.98, method: 'venmo', reason: 'Returned overpayment', type: 'refund', status: 'recorded' };
+        const recorded = { familyMembers: [...mockState.familyMembers], bills: [...mockState.bills], payments: [...payments],
+            creditAdjustments: [refund], owedAdjustments: [], activeYear: { ...mockState.activeYear }, settings: { emailSubject: 'Current' } };
+        let state = { settings: {} };
+        renderDashboard({ payments, service: { getState: () => state, issueRefund: () => { state = recorded; return refund; } } });
+        const bob = within(screen.getByRole('region', { name: 'Settlement for Bob' }));
+        await user.click(bob.getByText('Bob'));
+        await user.click(bob.getByRole('button', { name: 'Issue Refund' }));
+        await user.type(screen.getByLabelText('Reason'), 'Returned overpayment');
+        await user.click(screen.getByRole('button', { name: 'Save Refund' }));
+        const args = mockIssueRefundNotice.mock.calls[0][0];
+        for (const field of Object.keys(recorded)) expect(args[field]).toBe(recorded[field]);
+        expect(args.creditAdjustmentId).toBe('cadj_2');
+    });
+
     // ── Deferred charges indicator (#322) ─────────────────────────────────
     it('shows a "Deferred charges" indicator when a household carries deferred usage charges', () => {
         renderDashboard({

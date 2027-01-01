@@ -17,7 +17,8 @@ import {
     docToPlainTextWithTokens, plainTextToDoc
 } from '../../../lib/invoice.js';
 import { generateRawToken, hashToken } from '../../../lib/validation.js';
-import { buildShareScopes, buildShareTokenDoc, buildShareUrl, buildPublicShareData, computeExpiryDate } from '../../../lib/share.js';
+import { buildShareScopes, buildShareTokenDoc, buildShareUrl, computeExpiryDate } from '../../../lib/share.js';
+import { boundNotices, buildShareDocument } from '../../../lib/share-source.js';
 import TemplateEditor from '../../components/TemplateEditor.jsx';
 import SubjectEditor from '../../components/SubjectEditor.jsx';
 import { INLINE_TOKENS } from '../../components/TokenNode.js';
@@ -209,8 +210,8 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
                 if (!access.canContinue(ticket)) return false;
                 await setDoc(doc(db, 'shareTokens', tokenHash), { ...tokenDoc, createdAt: serverTimestamp() });
                 if (!access.canContinue(ticket)) return false;
-                const publicData = buildPublicShareData(current.familyMembers, current.bills, current.payments, member.id, scopes, userId,
-                    current.activeYear, current.settings, current.owedAdjustments, current.creditAdjustments);
+                const publicData = buildShareDocument(current, { ownerId: userId, memberId: member.id, scopes,
+                    refundNotices: boundNotices(current.refundNotices, userId, billingYearId) });
                 if (publicData) {
                     await setDoc(doc(db, 'publicShares', tokenHash), { ...publicData, updatedAt: serverTimestamp() });
                 }
