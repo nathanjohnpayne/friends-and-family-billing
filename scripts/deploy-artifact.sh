@@ -26,13 +26,14 @@ case "$-" in *p*) ;; *) exit 1 ;; esac
 if [ "${1:-}" = --check-entry ]; then printf 'Sanitized entry; no credential acquisition or deployment.\n'; exit 0; fi
 # Closed public interface: private controls and arbitrary forwarding are refused
 # before any network call, artifact read or credential acquisition.
-seen_sha=0; seen_target=0; seen_verify=0
+seen_sha=0; seen_target=0; seen_verify=0; seen_retry=0
 args=("$@")
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --sha) [ "$seen_sha" = 0 ] && [ "$#" -ge 2 ] && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || exit 2; seen_sha=1; shift 2 ;;
     --target) [ "$seen_target" = 0 ] && [ "$#" -ge 2 ] || exit 2; case "$2" in functions|hosting|firestore:rules|storage) ;; *) exit 2 ;; esac; seen_target=1; shift 2 ;;
     --verify-only) [ "$seen_verify" = 0 ] || exit 2; seen_verify=1; shift ;;
+    --enable-mail-retry) [ "$seen_retry" = 0 ] || exit 2; seen_retry=1; shift ;;
     *) echo 'Unsupported deployment argument' >&2; exit 2 ;;
   esac
 done

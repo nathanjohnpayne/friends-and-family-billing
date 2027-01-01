@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 const FUNCTION_FILES = ['index.js', 'billing.js', 'package.json', 'package-lock.json', 'functions.yaml',
   'money.js', 'money.mjs', 'household-money.js', 'household-money.mjs'];
 
-// Artifact schema 3 is bound to this exact SDK; scripts/deploy-artifact.py
+// Artifact schema 4 is bound to this exact SDK; scripts/deploy-artifact.py
 // refuses any other pairing. Change both together.
 const FUNCTIONS_SDK = '7.4.1';
 
@@ -80,7 +80,7 @@ function build() {
     }
   }
   hashTree(bundle);
-  json('metadata.json', { schema: 3, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '16.0.1', functionsSdk: FUNCTIONS_SDK, files: hashes });
+  json('metadata.json', { schema: 4, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '16.0.1', functionsSdk: FUNCTIONS_SDK, files: hashes });
   const name = 'ffb-deploy-' + process.env.SOURCE_SHA + '.tar';
   // Explicit file entries avoid ./ names and directory metadata portability.
   command('tar', ['--format=ustar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-cf', '/output/' + name, ...Object.keys(hashes).sort(), 'metadata.json'], bundle);

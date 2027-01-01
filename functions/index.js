@@ -1416,15 +1416,18 @@ const GENERIC_MAIL_FIELDS = new Set(["to", "subject", "body", "uid", "status", "
  * are Firestore server times (snapshot read time and document create time).
  *   "claim"  - send it: pending, or processing with an expired lease
  *   "expire" - lease expired, but too old for a deduplicated re-send
- *   "skip"   - settled, held by a live lease, without a valid claim time, or
- *              not generic mail
+ *   "wait"   - held by a live lease: only a later delivery can tell whether
+ *              that claim was abandoned
+ *   "skip"   - settled, without a valid claim time, or not generic mail
  */
 function decideMailClaim(data, nowMs, createdMs) {
   if (data.status === "pending") return "claim";
   if (data.status !== "processing") return "skip";
   if (!Object.keys(data).every((key) => GENERIC_MAIL_FIELDS.has(key))) return "skip";
   if (!(data.claimedAt instanceof Timestamp)) return "skip";
-  if (nowMs - data.claimedAt.toMillis() < MAIL_CLAIM_LEASE_MS) return "skip";
+  const claimAgeMs = nowMs - data.claimedAt.toMillis();
+  if (claimAgeMs < 0) return "skip";
+  if (claimAgeMs < MAIL_CLAIM_LEASE_MS) return "wait";
   return nowMs - createdMs < MAIL_RECLAIM_WINDOW_MS ? "claim" : "expire";
 }
 
@@ -1438,8 +1441,12 @@ function decideMailClaim(data, nowMs, createdMs) {
  * duplicate sends on at-least-once Firestore trigger redelivery. The claim is
  * a lease: a later delivery may take over a claim abandoned by a crash (see
  * decideMailClaim), and the Resend idempotency key stops a second email if the
- * first send was accepted. Trigger retries are off, so nothing here schedules
- * that later delivery.
+ * first send was accepted.
+ *
+ * Trigger retries are on: a rejected, crashed or timed-out invocation is
+ * delivered again for up to 24 hours. Reject only when a later delivery can make
+ * progress (live lease, failed claim, outcome not recorded); settle or return
+ * for everything else, or the platform repeats a hopeless delivery all day.
  *
  * HTML is always rendered server-side from `body` via simpleMarkdownToHtml();
  * queue documents cannot supply their own HTML or reply-to address.
@@ -1451,7 +1458,7 @@ function decideMailClaim(data, nowMs, createdMs) {
  * No Cloud Run invoker policy needed — Firestore triggers are event-driven.
  */
 exports.processMailQueue = onDocumentCreated(
-  { document: "mailQueue/{docId}", region: "us-central1", secrets: [resendApiKey] },
+  { document: "mailQueue/{docId}", region: "us-central1", secrets: [resendApiKey], retry: true },
   async (event) => {
     const snap = event.data;
     if (!snap) return;
@@ -1459,15 +1466,16 @@ exports.processMailQueue = onDocumentCreated(
     const docRef = snap.ref;
 
     // Atomically claim the document: pending → processing.
-    // If another invocation holds the claim or already settled it, we bail out.
+    // If another invocation already settled it, we bail out.
     const claimId = crypto.randomUUID();
+    let decision;
     let data;
     try {
       data = await db.runTransaction(async (tx) => {
         const freshSnap = await tx.get(docRef);
         if (!freshSnap.exists) return null;
         const d = freshSnap.data();
-        const decision = decideMailClaim(d, freshSnap.readTime.toMillis(), freshSnap.createTime.toMillis());
+        decision = decideMailClaim(d, freshSnap.readTime.toMillis(), freshSnap.createTime.toMillis());
         if (decision === "expire") {
           tx.update(docRef, { status: "error", error: "Email delivery was interrupted and could not be confirmed.", processedAt: FieldValue.serverTimestamp() });
         }
@@ -1476,10 +1484,16 @@ exports.processMailQueue = onDocumentCreated(
         return d;
       });
     } catch (err) {
+      // Nothing was sent. A later delivery claims the document, or finds our
+      // lease if the commit went through and only its response was lost.
       console.error("processMailQueue claim transaction failed:", err);
-      return;
+      throw err;
     }
 
+    if (decision === "wait") {
+      // Fail on purpose so the platform delivers again after the lease.
+      throw new Error(`mailQueue/${docRef.id} is claimed by another delivery; retry after its lease.`);
+    }
     if (!data) return; // Not ours to send
 
     // Record the outcome only while we still hold the claim, so an invocation
@@ -1511,6 +1525,7 @@ exports.processMailQueue = onDocumentCreated(
       return;
     }
 
+    let resendId;
     try {
       if (!isServerOrigin) {
         const auth = await authorizeClientMail(uid, to);
@@ -1539,11 +1554,16 @@ exports.processMailQueue = onDocumentCreated(
         return;
       }
 
-      await settle({ status: "sent", resendId: result.data?.id || null, processedAt: FieldValue.serverTimestamp() });
+      resendId = result.data?.id || null;
     } catch (err) {
       console.error("processMailQueue error:", err);
       await settle({ status: "error", error: err.message || "Unknown error", processedAt: FieldValue.serverTimestamp() });
+      return;
     }
+
+    // Outside the try: an accepted email must never be recorded as failed. If
+    // this write fails, a later delivery repeats the send under the same key.
+    await settle({ status: "sent", resendId, processedAt: FieldValue.serverTimestamp() });
   }
 );
 

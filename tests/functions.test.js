@@ -1015,8 +1015,8 @@ describe('decideMailClaim (#471)', () => {
     });
 
     it('leaves a live lease alone until the lease has fully elapsed', () => {
-        assert.equal(decide(claimedMail(0)), 'skip');
-        assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS - 1)), 'skip');
+        assert.equal(decide(claimedMail(0)), 'wait');
+        assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS - 1)), 'wait');
         assert.equal(decide(claimedMail(MAIL_CLAIM_LEASE_MS)), 'claim');
     });
 
@@ -1058,12 +1058,14 @@ describe('decideMailClaim (#471)', () => {
  * `send` stands in for the Resend HTTP call.
  */
 function mailQueueHarness(t, initial, { ageMs = 0, send } = {}) {
-    const mail = { doc: { ...initial }, now: MAIL_NOW, sends: [], conflicts: 0 };
+    // `failCommit(fields)` may return an error for a commit; `lost: true` on it
+    // means the write was applied and only the response was lost.
+    const mail = { doc: { ...initial }, now: MAIL_NOW, sends: [], conflicts: 0, missing: false, failCommit: () => null };
     const createTime = Timestamp.fromMillis(MAIL_NOW - ageMs);
     let revision = 0;
     const snapshot = () => {
         const data = { ...mail.doc };
-        return { exists: true, data: () => data, get: (field) => data[field], createTime, readTime: Timestamp.fromMillis(mail.now) };
+        return { exists: !mail.missing, data: () => data, get: (field) => data[field], createTime, readTime: Timestamp.fromMillis(mail.now) };
     };
     const write = (fields) => {
         for (const [key, value] of Object.entries(fields)) {
@@ -1082,7 +1084,9 @@ function mailQueueHarness(t, initial, { ageMs = 0, send } = {}) {
                 update: (_ref, fields) => writes.push(fields)
             });
             if (writes.length && readRevision !== revision) { mail.conflicts++; continue; }
-            writes.forEach(write);
+            const failure = writes.length ? mail.failCommit(writes[0]) : null;
+            if (!failure || failure.lost) writes.forEach(write);
+            if (failure) throw failure;
             return result;
         }
     });
@@ -1123,9 +1127,10 @@ describe('processMailQueue claim lease (#471)', () => {
         assert.equal(mail.doc.status, 'processing');
 
         mail.now += MAIL_CLAIM_LEASE_MS - 1;
-        await mail.deliver();
+        const claimed = { ...mail.doc };
+        await assert.rejects(mail.deliver(), /claimed by another delivery/);
         assert.equal(mail.sends.length, 1);
-        assert.equal(mail.doc.status, 'processing');
+        assert.deepEqual(mail.doc, claimed);
 
         mail.now += 1;
         await mail.deliver();
@@ -1146,8 +1151,11 @@ describe('processMailQueue claim lease (#471)', () => {
     for (const [name, initial] of [['pending', pendingMail], ['expired-lease', claimedMail(MAIL_CLAIM_LEASE_MS)]]) {
         it(`lets only one of two concurrent deliveries claim a${name === 'pending' ? '' : 'n'} ${name} document`, async (t) => {
             const mail = mailQueueHarness(t, initial, { ageMs: MAIL_CLAIM_LEASE_MS });
-            await Promise.all([mail.deliver(), mail.deliver()]);
+            const results = await Promise.allSettled([mail.deliver(), mail.deliver()]);
             assert.ok(mail.conflicts > 0, 'the deliveries must actually race');
+            // The loser fails on purpose, so it comes back if the winner crashed.
+            assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+            assert.match(results.find((r) => r.status === 'rejected').reason.message, /claimed by another delivery/);
             assert.equal(mail.sends.length, 1);
             assert.equal(mail.doc.status, 'sent');
         });
@@ -1194,6 +1202,140 @@ describe('processMailQueue claim lease (#471)', () => {
             const initial = claimedMail(MAIL_CLAIM_LEASE_MS * 2, extra);
             await t.test(JSON.stringify(extra), async (t) => {
                 const mail = mailQueueHarness(t, initial, { ageMs: MAIL_RECLAIM_WINDOW_MS });
+                await mail.deliver();
+                assert.equal(mail.sends.length, 0);
+                assert.deepEqual(mail.doc, initial);
+            });
+        }
+    });
+});
+
+describe('processMailQueue trigger retries (#733)', () => {
+    /** Redeliver like the platform: again after every failure, at most `backoffMs` apart. */
+    async function redeliver(mail, { backoffMs = 10 * 60 * 1000, windowMs = 24 * 60 * 60 * 1000 } = {}) {
+        const end = mail.now + windowMs;
+        for (let failures = 0; mail.now <= end; failures++, mail.now += backoffMs) {
+            try { await mail.deliver(); return failures; } catch { /* not acknowledged */ }
+        }
+        throw Error('still failing when the retry window closed');
+    }
+    const commitFails = (matches, { times = Infinity, lost = false } = {}) => (fields) =>
+        matches(fields) && times-- > 0 ? Object.assign(new Error('UNAVAILABLE'), { lost }) : null;
+
+    it('turns retries on for processMailQueue and for no other function', () => {
+        const functions = require(path.join(__dirname, '..', 'functions', 'index'));
+        const retried = Object.entries(functions).filter(([, fn]) => fn.__endpoint?.eventTrigger?.retry).map(([name]) => name);
+        assert.deepEqual(retried, ['processMailQueue']);
+        for (const [name, fn] of Object.entries(functions)) {
+            if (name !== 'processMailQueue' && fn.__endpoint) assert.ok(fn.__endpoint.httpsTrigger, name);
+        }
+    });
+
+    it('sends a pending document whose claim transaction failed on the next delivery', async (t) => {
+        const mail = mailQueueHarness(t, pendingMail);
+        mail.failCommit = commitFails((f) => f.status === 'processing', { times: 1 });
+        await assert.rejects(mail.deliver(), /UNAVAILABLE/);
+        assert.deepEqual(mail.doc, pendingMail);
+        assert.equal(mail.sends.length, 0);
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'sent');
+        assert.equal(mail.sends.length, 1);
+    });
+
+    it('recovers after the lease when the claim committed but its response was lost', async (t) => {
+        const mail = mailQueueHarness(t, pendingMail);
+        mail.failCommit = commitFails((f) => f.status === 'processing', { times: 1, lost: true });
+        await redeliver(mail, { backoffMs: 60 * 1000 });
+        assert.ok(mail.now - MAIL_NOW >= MAIL_CLAIM_LEASE_MS);
+        assert.equal(mail.doc.status, 'sent');
+        assert.equal(mail.sends.length, 1);
+    });
+
+    it('never records an accepted email as failed, and repeats it under the same key when the result was not saved', async (t) => {
+        const mail = mailQueueHarness(t, pendingMail);
+        mail.failCommit = commitFails((f) => f.status === 'sent', { times: 1 });
+        await assert.rejects(mail.deliver(), /UNAVAILABLE/);
+        assert.equal(mail.doc.status, 'processing');
+        assert.ok(!Object.hasOwn(mail.doc, 'error'));
+        await redeliver(mail, { backoffMs: 60 * 1000 });
+        assert.equal(mail.doc.status, 'sent');
+        assert.equal(mail.sends.length, 2);
+        assert.deepEqual(mail.sends[1], mail.sends[0]);
+    });
+
+    it('stops as error without another email when a release changed the payload under the same key', async (t) => {
+        const mail = mailQueueHarness(t, claimedMail(MAIL_CLAIM_LEASE_MS), { ageMs: MAIL_CLAIM_LEASE_MS,
+            send: () => Response.json({ statusCode: 409, name: 'invalid_idempotent_request', message: 'Key reused.' }, { status: 409 }) });
+        await mail.deliver();
+        assert.equal(mail.doc.status, 'error');
+        assert.equal(mail.sends.length, 1);
+    });
+
+    it('settles a document whose result can never be saved before the retry window closes', async (t) => {
+        const mail = mailQueueHarness(t, pendingMail);
+        mail.failCommit = commitFails((f) => f.status === 'sent');
+        await redeliver(mail);
+        assert.equal(mail.doc.status, 'error');
+        assert.match(mail.doc.error, /could not be confirmed/);
+        assert.ok(mail.now - MAIL_NOW < 24 * 60 * 60 * 1000);
+        assert.ok(new Set(mail.sends.map((s) => s.key)).size === 1);
+    });
+
+    for (const [name, change, error] of [
+        ['a missing uid', { uid: '' }, /Missing uid/],
+        ['a bad recipient', { to: 'nobody' }, /Valid recipient/],
+        ['no subject', { subject: '' }, /Subject is required/],
+        ['no body', { body: '' }, /body is required/]
+    ]) {
+        it(`acknowledges ${name} as error, and fails only when that result cannot be saved`, async (t) => {
+            const mail = mailQueueHarness(t, { ...pendingMail, ...change });
+            mail.failCommit = commitFails((f) => f.status === 'error', { times: 1 });
+            await assert.rejects(mail.deliver(), /UNAVAILABLE/);
+            await redeliver(mail);
+            assert.equal(mail.doc.status, 'error');
+            assert.match(mail.doc.error, error);
+            assert.equal(mail.sends.length, 0);
+        });
+    }
+
+    it('acknowledges an authorization refusal, a failed lookup and a provider error as error', async (t) => {
+        const { origin: _origin, ...clientMail } = pendingMail;
+        await t.test('refused', async (t) => {
+            const mail = mailQueueHarness(t, clientMail);
+            t.mock.method(getAuth(), 'getUser', async () => ({ email: 'owner@example.com', emailVerified: false }));
+            await mail.deliver();
+            assert.equal(mail.doc.status, 'error');
+            assert.equal(mail.sends.length, 0);
+        });
+        await t.test('exception before the send', async (t) => {
+            const mail = mailQueueHarness(t, clientMail);
+            t.mock.method(getAuth(), 'getUser', async () => ({ email: 'owner@example.com', emailVerified: true }));
+            t.mock.method(getFirestore(), 'collection', () => { throw new Error('lookup failed'); });
+            await mail.deliver();
+            assert.equal(mail.doc.status, 'error');
+            assert.equal(mail.doc.error, 'lookup failed');
+            assert.equal(mail.sends.length, 0);
+        });
+        await t.test('provider error', async (t) => {
+            const mail = mailQueueHarness(t, pendingMail, { send: () => Response.json({ name: 'validation_error', message: 'Rejected.' }, { status: 422 }) });
+            await mail.deliver();
+            assert.equal(mail.doc.status, 'error');
+            assert.equal(mail.sends.length, 1);
+        });
+    });
+
+    it('acknowledges a missing document, a claim without a time and a versioned Notice without touching them', async (t) => {
+        const { claimedAt: _claimedAt, ...beforeLease } = claimedMail(0);
+        const cases = {
+            missing: [pendingMail, true],
+            'no claim time': [beforeLease],
+            'Notice inside the lease period': [claimedMail(0, { version: 1, chargeNoticeId: 'n1' })],
+            'Notice past the lease period': [claimedMail(MAIL_CLAIM_LEASE_MS * 2, { version: 1, chargeNoticeId: 'n1' })]
+        };
+        for (const [name, [initial, missing = false]] of Object.entries(cases)) {
+            await t.test(name, async (t) => {
+                const mail = mailQueueHarness(t, initial, { ageMs: MAIL_RECLAIM_WINDOW_MS });
+                mail.missing = missing;
                 await mail.deliver();
                 assert.equal(mail.sends.length, 0);
                 assert.deepEqual(mail.doc, initial);

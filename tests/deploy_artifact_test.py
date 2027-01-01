@@ -29,11 +29,11 @@ def manifest(schema=1):
     endpoints = {}
     for name in names:
         endpoint = {key: None for key in ["availableMemoryMb", "timeoutSeconds", "minInstances", "maxInstances", "ingressSettings", "concurrency", "serviceAccountEmail", "vpc"]}
-        if schema == 3:
+        if schema >= 3:
             endpoint["secretEnvironmentVariables"] = None
         endpoint.update({"platform": "gcfv2", "entryPoint": name, "region": ["us-central1"], "labels": {}})
         if name == "processMailQueue":
-            endpoint.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": False}})
+            endpoint.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": schema >= 4}})
         else:
             endpoint["httpsTrigger"] = {}
         endpoints[name] = endpoint
@@ -60,7 +60,7 @@ def fixture(schema=1):
         "storage/storage.rules": "rules_version = '2';",
     }
     result = {key: (json.dumps(value) if isinstance(value, dict) else value).encode() for key, value in files.items()}
-    if schema in (2, 3):
+    if schema in (2, 3, 4):
         result.update({"functions/source/" + name: (ROOT / "functions" / name).read_bytes() for name in MONEY_FILES})
     return result
 
@@ -70,7 +70,7 @@ def archive(path, changes=None, extra=None, metadata_changes=None, schema=1, rem
     files.update(changes or {})
     for name in removed:
         del files[name]
-    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "16.0.1", "functionsSdk": "7.4.1" if schema == 3 else "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
+    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "16.0.1", "functionsSdk": "7.4.1" if schema >= 3 else "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
     metadata.update(metadata_changes or {})
     files["metadata.json"] = json.dumps(metadata).encode()
     with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
@@ -101,7 +101,7 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertFalse((staging / "source/node_modules").exists())
 
     def test_closed_legacy_and_current_variants_for_every_target(self):
-        for schema in [1, 2, 3]:
+        for schema in [1, 2, 3, 4]:
             for target in deploy.TARGETS:
                 with self.subTest(schema=schema, target=target):
                     archive(self.tar, schema=schema)
@@ -116,7 +116,7 @@ class ArtifactBoundary(unittest.TestCase):
 
     def test_unsupported_and_crossed_variants_fail_closed(self):
         for i, (schema, metadata) in enumerate([(1, {'schema': 2}), (2, {'schema': 1}),
-                (1, {'schema': True}), (2, {'schema': 2.0}), (2, {'schema': 3}), (3, {'schema': 2}), (3, {'schema': 4}), (2, {'schema': '2'})]):
+                (1, {'schema': True}), (2, {'schema': 2.0}), (2, {'schema': 3}), (3, {'schema': 2}), (3, {'schema': 4}), (4, {'schema': 3}), (4, {'schema': 5}), (2, {'schema': '2'})]):
             with self.subTest(schema=schema, metadata=metadata):
                 archive(self.tar, schema=schema, metadata_changes=metadata)
                 with self.assertRaises(ValueError):
@@ -125,9 +125,9 @@ class ArtifactBoundary(unittest.TestCase):
     def test_each_schema_accepts_only_its_own_sdk_and_manifest_shape(self):
         # Closest false positives: every value is valid for some other schema.
         cases = [(schema, {'metadata_changes': {'functionsSdk': sdk}})
-                 for schema, sdk in [(1, '7.4.1'), (2, '7.4.1'), (3, '7.4.0'), (3, '7.4.2'), (3, None)]]
+                 for schema, sdk in [(1, '7.4.1'), (2, '7.4.1'), (3, '7.4.0'), (3, '7.4.2'), (3, None), (4, '7.4.0'), (4, '7.4.2')]]
         shape = lambda schema: {'changes': {'functions/source/functions.yaml': json.dumps(manifest(schema)).encode()}}
-        cases += [(1, shape(3)), (2, shape(3)), (3, shape(2))]
+        cases += [(1, shape(3)), (2, shape(3)), (3, shape(2)), (3, shape(4)), (4, shape(3)), (4, shape(2))]
         granted = manifest(3)
         granted['endpoints']['submitDispute']['secretEnvironmentVariables'] = [{'key': 'RESEND_API_KEY'}]
         cases.append((3, {'changes': {'functions/source/functions.yaml': json.dumps(granted).encode()}}))
@@ -136,6 +136,108 @@ class ArtifactBoundary(unittest.TestCase):
                 archive(self.tar, schema=schema, **change)
                 with self.assertRaises(ValueError):
                     deploy.extract_verified(self.tar, self.work / str(i), SHA, 'functions')
+
+    def test_retries_are_on_for_the_mail_function_and_nowhere_else(self):
+        self.verify(schema=4)
+        off = manifest(4)
+        off['endpoints']['processMailQueue']['eventTrigger']['retry'] = False
+        missing = manifest(4)
+        del missing['endpoints']['processMailQueue']['eventTrigger']['retry']
+        cases = [off, missing]
+        for name in off['endpoints']:
+            if name != 'processMailQueue':
+                elsewhere = manifest(4)
+                elsewhere['endpoints'][name]['retry'] = True
+                event = manifest(4)
+                trigger = event['endpoints']['processMailQueue']['eventTrigger']
+                del event['endpoints'][name]['httpsTrigger']
+                event['endpoints'][name]['eventTrigger'] = trigger
+                cases += [elsewhere, event]
+        for i, case in enumerate(cases):
+            with self.subTest(case=i):
+                archive(self.tar, schema=4, changes={'functions/source/functions.yaml': json.dumps(case).encode()})
+                with self.assertRaisesRegex(ValueError, 'Unexpected Functions endpoint configuration'):
+                    deploy.extract_verified(self.tar, self.work / str(i), SHA, 'functions')
+
+    def test_force_is_only_ever_sent_with_the_mail_function_selector(self):
+        selector = 'functions:default:processMailQueue'
+        staging, _ = self.verify(schema=4)
+        hashes = {p.relative_to(staging).as_posix(): deploy.digest(p.read_bytes()) for p in staging.rglob('*') if p.is_file()}
+        tools = {'node': '/fake/node', 'firebase': '/fake/firebase', 'op': '/fake/op', 'python3': '/fake/python', 'helper': '/fake/helper'}
+        config = str(staging / 'firebase.json')
+        key = {"type": "service_account", "project_id": deploy.PROJECT, "private_key_id": "fake", "private_key": deploy.PEM_HEADER + "fake", "client_email": deploy.DEPLOYER, "token_uri": deploy.TOKEN_URI}
+        command = lambda only, *flags: ['deploy', '--project', deploy.PROJECT, '--non-interactive', '--only', only, '--config', config, *flags]
+        allowed = {False: command('functions'), True: command(selector, '--force')}
+        for enable in [False, True]:
+            with self.subTest(enable=enable):
+                work = self.work / ('consume' + str(enable))
+                work.mkdir()
+                with mock.patch.object(deploy, 'checked_process') as process:
+                    deploy.run_consumer(staging, 'functions', tools, work, hashes, 4, enable_mail_retry=enable)
+                sent = []
+                def invoke(argv, *_args):
+                    if argv[0] == tools['helper']:
+                        sent.append(argv[1:])
+                deploy.consume_verified(**json.loads(process.call_args.kwargs['input_data']), invoke=invoke, acquire=lambda _argv, _env, _cwd, stream: stream.write(json.dumps(key)))
+                # What the pinned helper turns into the Firebase command below.
+                self.assertEqual(sent, [[deploy.PROJECT, *allowed[enable][4:]]])
+                guard = deploy.shlex.split((work / 'trusted-bin/firebase').read_text().splitlines()[1])
+                self.assertIn("'enable_mail_retry': " + str(enable), guard[guard.index('-c') + 1])
+                payload = {'staging': str(staging), 'target': 'functions', 'tools': tools, 'hashes': hashes, 'schema': 4, 'enable_mail_retry': enable}
+                with mock.patch.dict(os.environ, {'HOME': str(self.work), 'PATH': '/usr/bin:/bin', 'GOOGLE_APPLICATION_CREDENTIALS': '/fake/adc'}), mock.patch.object(deploy, 'check_discovery'), mock.patch.object(deploy.os, 'execve') as launch:
+                    for argv in [command('functions', '--force'), command(selector), command(selector + ',functions', '--force'), command('functions:default', '--force'), allowed[not enable]]:
+                        with self.assertRaisesRegex(ValueError, 'Unexpected Firebase deployment arguments'):
+                            deploy.launch_firebase(payload, argv)
+                    launch.assert_not_called()
+                    deploy.launch_firebase(payload, allowed[enable])
+                    self.assertEqual(launch.call_args.args[1], ['/fake/node', '/fake/firebase', *allowed[enable]])
+
+    def test_enabling_mail_retries_is_refused_for_other_targets_and_older_artifacts(self):
+        for schema, target in [(4, 'hosting'), (4, 'firestore:rules'), (4, 'storage'), (3, 'functions'), (1, 'functions')]:
+            with self.subTest(schema=schema, target=target):
+                work = self.work / (str(schema) + target.replace(':', '-'))
+                work.mkdir()
+                calls = []
+                with self.assertRaisesRegex(ValueError, 'Enabling mail retries needs'):
+                    deploy.consume_verified(work, target, {}, work, {}, schema, acquire=lambda *args: calls.append('read'), enable_mail_retry=True)
+                self.assertEqual(calls, [])
+
+    def test_real_pinned_cli_needs_force_once_and_the_selector_contains_it(self):
+        # Local module calls with fake backends: no project, network or deploy.
+        node = Path('/opt/homebrew/opt/node@24/bin/node')
+        if not node.exists():
+            node = Path(shutil.which('node') or node)
+        cli = Path(os.environ.get('FFB_TEST_FIREBASE_CLI', '/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js'))
+        if not node.exists() or not cli.exists():
+            self.skipTest('Pinned Firebase CLI unavailable')
+        script = """
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const lib = path.resolve(path.dirname(process.argv[1]), '../deploy/functions');
+const { promptForFailurePolicies } = require(lib + '/prompts');
+const { getEndpointFilters, endpointMatchesAnyFilter } = require(lib + '/functionsDeployHelper');
+const { calculateChangesets } = require(lib + '/release/planner');
+const backend = require(lib + '/backend');
+const mail = (retry) => ({ id: 'processMailQueue', region: 'us-central1', project: 'p', platform: 'gcfv2', codebase: 'default', entryPoint: 'x', labels: {}, eventTrigger: { eventType: 'e', retry } });
+const orphan = { id: 'orphan', region: 'us-central1', project: 'p', platform: 'gcfv2', codebase: 'default', entryPoint: 'x', labels: { 'deployment-tool': 'cli-firebase' }, httpsTrigger: {} };
+const prompt = (have, options) => promptForFailurePolicies({ nonInteractive: true, ...options }, backend.of(mail(true)), backend.of(...have));
+const deleted = (only) => {
+  const filters = getEndpointFilters({ only }, [{ source: 'source', codebase: 'default' }]);
+  const have = Object.fromEntries([mail(false), orphan].filter((e) => endpointMatchesAnyFilter(e, filters)).map((e) => [e.id, e]));
+  return Object.values(calculateChangesets({ processMailQueue: mail(true) }, have, () => 'k')).flatMap((c) => c.endpointsToDelete.map((e) => e.id));
+};
+(async () => {
+  await assert.rejects(prompt([mail(false)]), /Pass the --force option to deploy functions with a failure policy/);
+  await prompt([mail(false)], { force: true });
+  await prompt([mail(true)]);
+  assert.deepEqual(deleted('functions'), ['orphan']);
+  assert.deepEqual(deleted(process.argv[2]), []);
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        home = self.work / 'neutral-home'
+        home.mkdir()
+        subprocess.run([str(node), '-e', script, str(cli), deploy.MAIL_RETRY_SELECTOR], env=deploy.child_environment(home, '/usr/bin:/bin'), cwd=self.work, check=True, timeout=60, capture_output=True)
 
     def test_missing_extra_and_digest_modified_modules_fail_for_unselected_target(self):
         cases = [{'removed': ['functions/source/' + name]} for name in MONEY_FILES]
@@ -167,11 +269,11 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertEqual(calls, [])
 
     def test_main_binds_every_variant_source_byte_before_consumer_for_every_target(self):
-        cases = [(schema, target, None, False, None) for schema in [1, 2, 3] for target in deploy.TARGETS]
+        cases = [(schema, target, None, False, None) for schema in [1, 2, 3, 4] for target in deploy.TARGETS]
         cases.append((2, 'functions', None, True, None))
         cases += [(2, target, name, False, None) for target in deploy.TARGETS for name in MONEY_FILES]
         cases += [(2, 'functions', None, False, 'source/' + name) for name in MONEY_FILES]
-        cases += [(schema, 'functions', None, False, 'source/index.js') for schema in [1, 2, 3]]
+        cases += [(schema, 'functions', None, False, 'source/index.js') for schema in [1, 2, 3, 4]]
         cases += [(2, target, None, False, name) for target, name in [('hosting', 'public/index.html'), ('firestore:rules', 'firestore.rules'), ('storage', 'storage.rules')]]
         copytree = shutil.copytree
         for i, (schema, target, changed, drop_before_copy, mutate_before_copy) in enumerate(cases):
@@ -245,7 +347,7 @@ class ArtifactBoundary(unittest.TestCase):
         subprocess.run([node, str(ROOT / 'scripts/check-functions-modules.cjs'), str(staging / 'source')], env=env, cwd=self.work, check=True, timeout=30)
 
     def test_private_consumer_preserves_schema_even_when_reduced_hashes_match(self):
-        for schema, drop in [(1, False), (2, False), (2, True), (3, False), (3, True)]:
+        for schema, drop in [(1, False), (2, False), (2, True), (3, False), (3, True), (4, False), (4, True)]:
             with self.subTest(schema=schema, drop=drop):
                 work = self.work / (str(schema) + str(drop))
                 work.mkdir()
@@ -468,7 +570,7 @@ class ArtifactBoundary(unittest.TestCase):
         self.assertLessEqual(output.stat().st_size, 65536)
 
     def test_public_entry_rejects_private_modes_and_target_widening(self):
-        bad = [["--consume", "/tmp/payload"], ["--firebase", "/tmp/payload"], ["--check-archive", "/tmp/payload"], ["--sha", SHA, "--target", "all"], ["--sha", SHA, "--target", "functions,hosting"], ["--sha", SHA, "--target", "functions", "--except", "hosting"]]
+        bad = [["--consume", "/tmp/payload"], ["--firebase", "/tmp/payload"], ["--check-archive", "/tmp/payload"], ["--sha", SHA, "--target", "all"], ["--sha", SHA, "--target", "functions,hosting"], ["--sha", SHA, "--target", "functions", "--except", "hosting"], ["--sha", SHA, "--target", "functions", "--force"], ["--sha", SHA, "--target", "functions:default:processMailQueue"]]
         for args in bad:
             with self.subTest(args=args):
                 result = subprocess.run([str(ROOT / "scripts/deploy-artifact.sh"), *args], capture_output=True)
@@ -623,7 +725,7 @@ class ArtifactBoundary(unittest.TestCase):
         env = deploy.child_environment(home, '/usr/bin:/bin')
         version = subprocess.check_output([str(node), str(cli), '--version'], env=env, cwd=self.work, text=True, timeout=30)
         self.assertEqual(version.strip(), deploy.CLI_VERSION)
-        for schema in [1, 2, 3]:
+        for schema in [1, 2, 3, 4]:
             archive(self.tar, schema=schema)
             staging, _ = deploy.extract_verified(self.tar, self.work / str(schema), SHA, 'functions')
             # Every candidate module is a tripwire, including unused schema2 files.

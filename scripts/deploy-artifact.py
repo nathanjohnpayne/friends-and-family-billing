@@ -46,10 +46,18 @@ FUNCTION_VARIANTS = {
     1: LEGACY_FUNCTION_FILES,
     2: CURRENT_FUNCTION_FILES,
     3: CURRENT_FUNCTION_FILES,
+    4: CURRENT_FUNCTION_FILES,
 }
 # Each schema is bound to the one SDK that generated its manifest, so retained
-# schema 1/2 artifacts stay valid for rollback without admitting mixed pairs.
-SDK_VERSIONS = {1: "7.4.0", 2: "7.4.0", 3: "7.4.1"}
+# older artifacts stay valid for rollback without admitting mixed pairs.
+SDK_VERSIONS = {1: "7.4.0", 2: "7.4.0", 3: "7.4.1", 4: "7.4.1"}
+# From this schema on processMailQueue must have trigger retries on (#733);
+# before it they must be off. No other endpoint may ever have them.
+MAIL_RETRY_SCHEMA = 4
+# The CLI refuses a non-interactive deploy that newly enables retries unless it
+# gets --force, which also approves deletions and other prompts. So --force is
+# only ever sent with this one-function selector; see DEPLOYMENT.md.
+MAIL_RETRY_SELECTOR = "functions:default:processMailQueue"
 
 
 def strict_json(data):
@@ -109,12 +117,12 @@ def validate_config(root, target, schema):
         require(manifest.get("specVersion") == "v1alpha1", "Unexpected Functions manifest version")
         for name, endpoint in manifest["endpoints"].items():
             reset = {key: None for key in ["availableMemoryMb", "timeoutSeconds", "minInstances", "maxInstances", "ingressSettings", "concurrency", "serviceAccountEmail", "vpc"]}
-            if schema == 3:
+            if schema >= 3:
                 # SDK7.4.1 also resets secrets on endpoints that declare none.
                 reset["secretEnvironmentVariables"] = None
             expected = {**reset, "platform": "gcfv2", "entryPoint": name, "region": ["us-central1"], "labels": {}}
             if name == "processMailQueue":
-                expected.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": False}})
+                expected.update({"secretEnvironmentVariables": [{"key": "RESEND_API_KEY"}], "eventTrigger": {"eventType": "google.cloud.firestore.document.v1.created", "eventFilters": {"database": "(default)", "namespace": "(default)"}, "eventFilterPathPatterns": {"document": "mailQueue/{docId}"}, "retry": schema >= MAIL_RETRY_SCHEMA}})
             else:
                 expected["httpsTrigger"] = {}
             require(endpoint == expected, "Unexpected Functions endpoint configuration")
@@ -297,7 +305,16 @@ def verify_staging(staging, target, hashes, schema):
     validate_config(staging, target, schema)
 
 
-def consume_verified(staging, target, tools, work, hashes, schema, invoke=run, acquire=None):
+def deploy_scope(target, schema, enable_mail_retry):
+    """The --only value and trailing flags of the one Firebase deploy command."""
+    require(type(enable_mail_retry) is bool, "Invalid mail retry selection")
+    if not enable_mail_retry:
+        return target, []
+    require(target == "functions" and schema >= MAIL_RETRY_SCHEMA, "Enabling mail retries needs the functions target and an artifact that has them on")
+    return MAIL_RETRY_SELECTOR, ["--force"]
+
+
+def consume_verified(staging, target, tools, work, hashes, schema, invoke=run, acquire=None, enable_mail_retry=False):
     """Final consumer: reverify -> one fixed ADC read -> unchanged helper.
 
     The trusted op reader retains operator HOME for desktop CLI configuration.
@@ -306,6 +323,7 @@ def consume_verified(staging, target, tools, work, hashes, schema, invoke=run, a
     """
     work, staging = Path(work), Path(staging)
     require(target in TARGETS, "Explicit target required")
+    only, flags = deploy_scope(target, schema, enable_mail_retry)
     cwd = work / "credentialed-cwd"
     cwd.mkdir(mode=0o700)
     home = work / "deploy-home"
@@ -328,7 +346,7 @@ def consume_verified(staging, target, tools, work, hashes, schema, invoke=run, a
     # execution boundary, including after the helper's credential checks.
     # No public private-mode dispatcher or caller-supplied payload. The guard
     # invocation is generated from already verified in-memory data only.
-    verified = {"staging": str(staging), "target": target, "tools": tools, "hashes": hashes, "schema": schema}
+    verified = {"staging": str(staging), "target": target, "tools": tools, "hashes": hashes, "schema": schema, "enable_mail_retry": enable_mail_retry}
     guard = "import runpy,sys; m=runpy.run_path(" + repr(str(Path(__file__).resolve())) + "); m['launch_firebase'](" + repr(verified) + ",sys.argv[1:])"
     require(len(guard.encode()) <= 65536, "Firebase guard exceeds safe command bound")
     firebase = bin_dir / "firebase"
@@ -351,7 +369,7 @@ def consume_verified(staging, target, tools, work, hashes, schema, invoke=run, a
         require(source.get("private_key", "").startswith(PEM_HEADER) and source.get("private_key_id"), "Deployer key has no private key")
         require(source.get("token_uri") == TOKEN_URI and source.get("universe_domain", "googleapis.com") == "googleapis.com", "Deployer key names an unexpected token endpoint")
         env["GOOGLE_APPLICATION_CREDENTIALS"] = str(credential)
-        invoke([tools["helper"], PROJECT, "--only", target, "--config", str(staging / "firebase.json")], env, cwd, False)
+        invoke([tools["helper"], PROJECT, "--only", only, "--config", str(staging / "firebase.json"), *flags], env, cwd, False)
     finally:
         with defer_cancellation():
             try:
@@ -366,7 +384,8 @@ def launch_firebase(payload, argv):
     # Canonical helper also uses firebase for its harmless project lookup. The
     # final deployment command remains strictly the selected config/target.
     if argv and argv[0] == "deploy":
-        require(argv == ["deploy", "--project", PROJECT, "--non-interactive", "--only", target, "--config", str(staging / "firebase.json")], "Unexpected Firebase deployment arguments")
+        only, flags = deploy_scope(target, payload["schema"], payload.get("enable_mail_retry", False))
+        require(argv == ["deploy", "--project", PROJECT, "--non-interactive", "--only", only, "--config", str(staging / "firebase.json"), *flags], "Unexpected Firebase deployment arguments")
     else:
         require(argv == ["projects:list", "--json"], "Unexpected Firebase command")
     env = child_environment(Path(os.environ["HOME"]), os.environ["PATH"])
@@ -381,6 +400,7 @@ def main():
     parser.add_argument("--target", required=True, choices=TARGETS)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--enable-mail-retry", action="store_true")
     parser.add_argument("--repository-dir", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path)
     args = parser.parse_args()
@@ -415,6 +435,7 @@ def main():
     require((download / "SHA256SUMS").read_text() == expected, "Archive digest/manifest mismatch")
     run(gh + ["attestation", "verify", str(archive), "--repo", REPOSITORY, "--signer-workflow", REPOSITORY + "/.github/workflows/" + WORKFLOW, "--source-ref", "refs/heads/main", "--source-digest", args.sha, "--deny-self-hosted-runners", "--cert-oidc-issuer", "https://token.actions.githubusercontent.com"], gh_env, work)
     staging, metadata = extract_verified(archive, work / "extracted", args.sha, args.target)
+    deploy_scope(args.target, metadata["schema"], args.enable_mail_retry)
     # Source/rules files are byte-bound to git, not merely trusted build outputs.
     source_files = {"functions/source/" + name: "functions/" + name for name in FUNCTION_VARIANTS[metadata["schema"]] - {"functions.yaml"}}
     source_files.update({"firestore-rules/firestore.rules": "firestore.rules", "storage/storage.rules": "storage.rules"})
@@ -438,10 +459,10 @@ def main():
     if args.verify_only:
         print(json.dumps({"verified": True, "sourceSha": args.sha, "target": args.target, "credentialAcquired": False}))
         return
-    run_consumer(staging, args.target, tools, work, hashes, metadata["schema"])
+    run_consumer(staging, args.target, tools, work, hashes, metadata["schema"], enable_mail_retry=args.enable_mail_retry)
 
 
-def run_consumer(staging, target, tools, work, hashes, schema):
+def run_consumer(staging, target, tools, work, hashes, schema, enable_mail_retry=False):
     """Clean exec, anonymous verified-data pipe; no public private-mode dispatch.
 
     A new process image receives no PAT-bearing parent environment or memory.
@@ -449,7 +470,7 @@ def run_consumer(staging, target, tools, work, hashes, schema):
     """
     cwd = Path(work) / "consumer-runtime"
     cwd.mkdir(mode=0o700)
-    verified = {"staging": str(staging), "target": target, "tools": tools, "work": str(work), "hashes": hashes, "schema": schema}
+    verified = {"staging": str(staging), "target": target, "tools": tools, "work": str(work), "hashes": hashes, "schema": schema, "enable_mail_retry": enable_mail_retry}
     payload = json.dumps(verified).encode()
     require(len(payload) <= 8 * 1024 * 1024, "Consumer payload too large")
     code = "import runpy,sys; m=runpy.run_path(" + repr(str(Path(__file__).resolve())) + "); m['install_signal_handlers'](); m['consume_verified'](**m['strict_json'](sys.stdin.buffer.read(8388609)))"
