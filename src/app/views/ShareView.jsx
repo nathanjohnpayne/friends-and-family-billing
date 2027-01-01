@@ -170,7 +170,6 @@ export default function ShareView() {
     const [data, setData] = useState(null);
     const [timedOut, setTimedOut] = useState(false);
     const [canRequestLink, setCanRequestLink] = useState(false);
-    const [errorTokenHash, setErrorTokenHash] = useState(null);
     const [linkRequested, setLinkRequested] = useState(false);
     const [shareCtx, setShareCtx] = useState({ token: null, tokenHash: null, ownerId: null, billingYearId: null, memberId: null, memberName: '', canDispute: false, canDisputeRead: false });
 
@@ -284,10 +283,7 @@ export default function ShareView() {
                 if (!resp.ok) {
                     const errData = await resp.json().catch(() => ({}));
                     setError(errData.error || 'This link is invalid or has been removed.');
-                    if (errData.canRequestLink) {
-                        setCanRequestLink(true);
-                        setErrorTokenHash(errData.tokenHash || null);
-                    }
+                    if (errData.canRequestLink) setCanRequestLink(true);
                     setLoading(false);
                     return;
                 }
@@ -332,12 +328,12 @@ export default function ShareView() {
     }
 
     async function handleRequestLink() {
-        if (!errorTokenHash) return;
+        const token = new URLSearchParams(window.location.search).get('token');
         try {
             const resp = await fetch('/requestShareLink', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ tokenHash: errorTokenHash })
+                body: JSON.stringify({ token })
             });
             if (resp.ok) {
                 setLinkRequested(true);

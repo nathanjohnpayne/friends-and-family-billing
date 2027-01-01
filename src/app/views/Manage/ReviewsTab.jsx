@@ -21,7 +21,7 @@ function formatDate(ts) {
 }
 
 export default function ReviewsTab() {
-    const { familyMembers, activeYear } = useBillingData();
+    const { familyMembers, activeYear, service } = useBillingData();
     const { disputes, loading, error, updateDispute, uploadEvidence, removeEvidence } = useDisputes();
     const { showToast } = useToast();
     const [filter, setFilter] = useState('actionable');
@@ -110,6 +110,7 @@ export default function ReviewsTab() {
             )}
 
             <DisputeDetailDialog
+                createShareLink={opts => service.createShareLink(opts)}
                 open={selectedDispute !== null}
                 dispute={selectedDispute}
                 onUpdate={updateDispute}

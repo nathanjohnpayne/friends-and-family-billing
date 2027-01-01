@@ -77,7 +77,7 @@ The terms below follow the domain glossary in [CONTEXT.md](CONTEXT.md).
 
 - ✅ Token-based billing summaries for a member's Household (no login required)
 - ✅ Newly generated links show the summary, payment methods, the member's pending Usage Charges and the Household's payment history (links created before Usage Charges or payment history existed omit those sections until regenerated); options add Review Request submission and viewing
-- ✅ Configurable expiry, revocation and a Manage Links view; up to five active links per member per year, with older links revoked automatically
+- ✅ Configurable expiry, revocation and a Manage Links view (a link can be copied only when it is created); up to five active links per member per year, with older links revoked automatically
 - ✅ Personal settlement callout (outstanding balance or settled confirmation) and payment progress
 - ✅ Service Credits and carried balances explained under the Household total, with carried items grouped by member
 - ✅ A member whose link has expired or been revoked can ask for a new one, which emails the Administrator
@@ -427,7 +427,7 @@ Shares are computed from each bill's annual total divided by the number of membe
 ## Security
 
 - **Firestore Rules:** Owner-only access to `/users/{userId}` and its subcollections; everything not explicitly allowed is denied
-- **Share Links:** Each link carries a random 256-bit token; the `shareTokens` and `publicShares` documents are keyed by its SHA-256 hash. Anyone can fetch a `publicShares` document by that hash while its `shareTokens` document says the link is neither revoked nor expired, but only the owner can list them, and guests may update only the access counters
+- **Share Links:** Each link carries a random 256-bit token; the `shareTokens` and `publicShares` documents are keyed by its SHA-256 hash, and the token itself is not stored there. Anyone can fetch a `publicShares` document by that hash while its `shareTokens` document says the link is neither revoked nor expired, but only the owner can list them, and guests may update only the access counters
 - **Scopes:** Newly generated links grant `summary:read`, `paymentMethods:read`, `usageCharges:read` and `payments:read`. Links minted before `usageCharges:read` or `payments:read` existed keep their original scopes and omit those sections until they are regenerated; `disputes:create` and `disputes:read` are optional, and `refunds:read` is granted only on Refund Notice confirmation links. The Cloud Functions reject revoked, expired or out-of-scope requests
 - **Rate limits:** 10 Review Requests per link per 24 hours, one new-link request per link per 24 hours, and 100 client-sent emails per account per 24 hours
 - **Evidence:** Stored in Firebase Storage under the owner's path; owner-only writes, PDF/PNG/JPEG under 20 MB; members view evidence through a short-lived signed URL

@@ -332,7 +332,7 @@ describe('ShareView', () => {
             setToken('revoked_token');
             global.fetch = vi.fn().mockResolvedValue({
                 ok: false,
-                json: async () => ({ error: 'This link has been revoked by the account owner.', canRequestLink: true, tokenHash: 'h' })
+                json: async () => ({ error: 'This link has been revoked by the account owner.', canRequestLink: true })
             });
 
             render(<ShareView />);
@@ -1550,7 +1550,7 @@ describe('ShareView', () => {
             // CF returns 403 with canRequestLink
             global.fetch = vi.fn().mockResolvedValue({
                 ok: false,
-                json: async () => ({ error: 'This link has expired.', canRequestLink: true, tokenHash: 'hashed_expired-token' })
+                json: async () => ({ error: 'This link has expired.', canRequestLink: true })
             });
 
             render(<ShareView />);
@@ -1567,7 +1567,7 @@ describe('ShareView', () => {
             global.fetch = vi.fn()
                 .mockResolvedValueOnce({
                     ok: false,
-                    json: async () => ({ error: 'This link has expired.', canRequestLink: true, tokenHash: 'hashed_expired-token' })
+                    json: async () => ({ error: 'This link has expired.', canRequestLink: true })
                 })
                 .mockResolvedValueOnce({ ok: true, json: async () => ({ message: 'Request sent.' }) });
 
@@ -1583,6 +1583,12 @@ describe('ShareView', () => {
             await waitFor(() => {
                 expect(screen.getByText(/account owner will send you a new link/)).toBeInTheDocument();
             });
+            // The raw token goes in the POST body, never in the URL (#464).
+            expect(global.fetch.mock.calls[1]).toEqual(['/requestShareLink', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: 'expired-token' })
+            }]);
         });
     });
 

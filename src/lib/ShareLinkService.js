@@ -65,7 +65,7 @@ export async function createAndPruneShareLink({
 
     // Build documents
     const expiresAt = computeExpiryDate(resolvedExpiryDays);
-    const tokenDocData = buildShareTokenDoc(userId, memberId, memberName, billingYearId, rawToken, expiresAt, resolvedScopes);
+    const tokenDocData = buildShareTokenDoc(userId, memberId, memberName, billingYearId, expiresAt, resolvedScopes);
     const publicData = buildPublicShareData(familyMembers, bills, payments, memberId, resolvedScopes, userId, activeYear, settings, owedAdjustments, creditAdjustments);
 
     // Query existing active links for this member+year
