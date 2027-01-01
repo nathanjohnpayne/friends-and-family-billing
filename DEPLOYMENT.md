@@ -188,12 +188,12 @@ Verify the app after each deploy:
 
 ## Clear stored raw share tokens
 
-A one-time, owner-run cleanup for #464. Share links created before that change stored their raw token in `shareTokens`; `scripts/clear-raw-share-tokens.cjs` deletes that one field. Existing links keep working, because they are looked up by hash. Agents never run it against production.
+A one-time, owner-run cleanup for #464 and #747. Share links created before #464 stored their raw token in `shareTokens`, and before #747 the app saved the last generated link in the billing year's settings (`settings.invoiceShareUrl`). `scripts/clear-raw-share-tokens.cjs` deletes those two fields, in archived years too. Existing links keep working, because they are looked up by hash. Agents never run it against production.
 
 Release in this order, with the usual approval for each target:
 
 1. **Deploy `functions`, then `hosting`.** Between the two, and in any share page opened before Hosting was updated, the **Request New Link** button does nothing; reloading the page after the Hosting deploy fixes it. Opening links, Review Requests and refund confirmations are unaffected.
-2. **Reload every open admin tab.** An old tab still stores raw tokens in the links it creates. Do not run the script before Hosting is updated: the old Manage Links tab hides **Revoke** for a link without a stored token.
+2. **Reload every open admin tab.** An old tab still stores raw tokens in the links it creates, and saves the link in the year's settings again. Do not run the script before Hosting is updated: the old Manage Links tab hides **Revoke** for a link without a stored token.
 3. **Run the cleanup**, first as a dry run. It prints the project and counts, never a token or a hash:
 
    ```bash
@@ -203,9 +203,9 @@ Release in this order, with the usual approval for each target:
    ```
 
    It uses the owner's own Application Default Credentials, which need read and write access to Firestore in that project. Do not use the deployer key.
-4. **Repeat the dry run.** It should report `With a stored raw token: 0`. If not, an old tab was still open: reload it and run the script again. Running it again is safe, also after a failure (exit code 1).
+4. **Repeat the dry run.** It should report `With a stored raw token: 0` and `With a saved share link: 0`. If not, an old tab was still open: reload it and run the script again. Running it again is safe, also after a failure (exit code 1).
 
-Rolling Hosting back past #464 hides **Revoke** in Manage Links for every link without a stored token, and links created by the old version store raw tokens again. Revoke first if needed, and repeat the cleanup afterwards.
+Rolling Hosting back past #747 saves generated links in the year's settings again. Rolling it back past #464 also hides **Revoke** in Manage Links for every link without a stored token, and links created by the old version store raw tokens again. Revoke first if needed, and repeat the cleanup afterwards.
 
 ## Secrets Management
 

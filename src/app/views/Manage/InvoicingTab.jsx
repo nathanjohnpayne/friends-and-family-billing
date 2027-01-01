@@ -94,7 +94,9 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
         familyMembers.length > 0 ? familyMembers[0].id : null
     );
     const [paymentMethodsModal, setPaymentMethodsModal] = useState(false);
-    const [previewShareUrl, setPreviewShareUrl] = useState(settings.invoiceShareUrl || '');
+    // Links created in this tab, by year and member. A link opens one member's page and
+    // holds a usable token, so it is never saved and never offered for another member (#747).
+    const [previewLinks, setPreviewLinks] = useState({});
     const [generatingLink, setGeneratingLink] = useState(false);
     const [shareLinkDialog, setShareLinkDialog] = useState(false);
     const [testEmailOpen, setTestEmailOpen] = useState(false);
@@ -103,6 +105,9 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
     const [testEmailSending, setTestEmailSending] = useState(false);
 
     const previewMember = familyMembers.find(m => m.id === previewMemberId) || familyMembers[0];
+    const previewLinkKey = billingYearId + ':' + previewMember?.id;
+    const previewShareUrl = previewLinks[previewLinkKey] || '';
+    const keepPreviewLink = url => setPreviewLinks(links => ({ ...links, [previewLinkKey]: url }));
     const previewSettings = { ...settings, emailMessage: bodyText, emailMessageDocument: bodyDoc };
     const projectedContext = previewMember
         ? getInvoiceSummaryContext(familyMembers, bills, payments, previewMember.id, activeYear, previewSettings, owedAdjustments, creditAdjustments)
@@ -136,7 +141,6 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
             setBodyDoc(deriveBodyDoc(settings));
             setBodyText(deriveBodyText(settings));
             setSubjectText(settings.emailSubject || '');
-            setPreviewShareUrl(settings.invoiceShareUrl || '');
             setPreviewMemberId(familyMembers.length > 0 ? familyMembers[0].id : null);
             setDirty(false);
         }
@@ -214,8 +218,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
             });
             if (!created || !access.canContinue(ticket)) return;
             const url = buildShareUrl(window.location.origin, rawToken);
-            setPreviewShareUrl(url);
-            service.updateSettings({ invoiceShareUrl: url });
+            keepPreviewLink(url);
             try { await navigator.clipboard.writeText(url); } catch (_) { /* clipboard may be blocked */ }
             showToast('Share link generated!');
         } catch (err) {
@@ -368,13 +371,20 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
                                     >Manage</button>
                                 </>
                             ) : (
-                                <button
-                                    className="template-preview-copy-btn"
-                                    onClick={handleGeneratePreviewLink}
-                                    disabled={generatingLink || !userId}
-                                >
-                                    {generatingLink ? 'Generating\u2026' : 'Generate share link'}
-                                </button>
+                                <>
+                                    <button
+                                        className="template-preview-copy-btn"
+                                        onClick={handleGeneratePreviewLink}
+                                        disabled={generatingLink || !userId}
+                                    >
+                                        {generatingLink ? 'Generating\u2026' : 'Generate share link'}
+                                    </button>
+                                    <button
+                                        className="template-preview-manage-btn"
+                                        type="button"
+                                        onClick={() => setShareLinkDialog(true)}
+                                    >Manage</button>
+                                </>
                             )}
                         </div>
                     </div>
@@ -542,10 +552,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
                     settings={settings}
                     showToast={showToast}
                     onClose={() => setShareLinkDialog(false)}
-                    onLinkGenerated={url => {
-                        setPreviewShareUrl(url);
-                        service.updateSettings({ invoiceShareUrl: url });
-                    }}
+                    onLinkGenerated={keepPreviewLink}
                 />
             )}
         </div>
