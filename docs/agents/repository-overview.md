@@ -421,6 +421,7 @@ Manages the full share link lifecycle: create, revoke, update scopes, refresh pu
 - `validation.js` — `isValidE164()`, `isYearReadOnly()`, `yearReadOnlyMessage()`
 - `household.js` — `planHouseholdEdit()`, `findHouseholdContactId()`, `getHouseholdMemberIds()`, `getHouseholdName()`, `defaultHouseholdName()`; the mutation is `BillingYearService.saveHousehold()` / `changeHouseholdContact()` (ADR 0011)
 - `share.js` — `generateRawToken()`, `hashToken()`, `buildPublicShareData()`, `refreshPublicShares()`
+- `public-money-protocol.js` — `admitPublicShare()`, `hasMoneyProtocol()`; decides what the share page may show from one response (inactive until #676)
 - `invoice.js` — `buildInvoiceSubject()`, `buildInvoiceBody()`, `buildFullInvoiceText()`, `getInvoiceSummaryContext()`, `renderInvoiceTemplate()`, `buildInvoiceTemplateEmailPayload()`; `renderInvoiceTemplate()` is the canonical HTML path for Invoicing preview and template-generated email output
 - `sms.js` — `buildSmsDeepLink()`, `openSmsComposer()`
 - `formatting.js` — Currency, date, and number formatting utilities
