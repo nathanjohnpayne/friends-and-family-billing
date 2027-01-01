@@ -4940,7 +4940,8 @@ img, svg { display: block; max-width: 100%; }
     /* Wireframe phone .in and .btn: 44 px touch targets. */
     .login-input,
     .login-card .btn,
-    .login-link {
+    .login-link,
+    .verify-banner .btn {
         min-height: 44px;
     }
 
