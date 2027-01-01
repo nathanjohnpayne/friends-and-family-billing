@@ -86,7 +86,7 @@ describe('ToastContext', () => {
     it('treats any kind other than failure as success', () => {
         function OddConsumer() {
             const { showToast } = useToast();
-            return <button onClick={() => showToast('Done', { kind: 'success' })}>Go</button>;
+            return <button onClick={() => showToast('Done', { kind: 'unknown' })}>Go</button>;
         }
         render(<ToastProvider><OddConsumer /></ToastProvider>);
         fireEvent.click(screen.getByText('Go'));
