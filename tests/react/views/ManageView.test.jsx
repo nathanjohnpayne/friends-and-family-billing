@@ -75,7 +75,8 @@ describe('ManageView', () => {
 
     it('renders BillsTab content when on bills route', () => {
         renderManage('bills');
-        expect(screen.getByText(/Bills \(1\)/)).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Bills' })).toBeInTheDocument();
+        expect(screen.getByText(/^1 bill · /)).toBeInTheDocument();
     });
 
     it('renders InvoicingTab content', () => {
@@ -91,7 +92,7 @@ describe('ManageView', () => {
 
     it('marks current tab as active', () => {
         renderManage('bills');
-        const billsLink = screen.getByText('Bills').closest('a');
+        const billsLink = screen.getByRole('link', { name: /^Bills/ });
         expect(billsLink).toHaveAttribute('aria-current', 'page');
     });
 });

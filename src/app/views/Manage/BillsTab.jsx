@@ -1,38 +1,48 @@
 /**
- * BillsTab — full CRUD for bills with member split toggles.
+ * BillsTab — full CRUD for bills with member split toggles (#532, RD-07).
  * Port of renderBills() from main.js:1608.
+ *
+ * Nothing edits on a click on its text: the pencil edits a bill's name and
+ * amount, Edit split its members, and the menu holds the rarer actions.
  */
-import { useState, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useBillingData } from '../../hooks/useBillingData.js';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { isYearReadOnly } from '../../../lib/validation.js';
 import { getBillAnnualAmount, getBillMonthlyAmount } from '../../../lib/calculations.js';
-import { getBillFrequencyLabel } from '../../../lib/formatting.js';
 import EmptyState from '../../components/EmptyState.jsx';
-import ActionMenu, { ActionMenuItem } from '../../components/ActionMenu.jsx';
+import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from '../../components/ActionMenu.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import BillAuditHistoryDialog from '../../components/BillAuditHistoryDialog.jsx';
 import ServiceCreditDialog from '../../components/ServiceCreditDialog.jsx';
 import CompanyLogo from '../../components/CompanyLogo.jsx';
 import Dialog from '../../components/Dialog.jsx';
+import Icon from '../../components/Icon.jsx';
+import { MemberAvatar } from '../../components/MemberIdentity.jsx';
+
+/** Avatars shown on a bill's split row before "+N". */
+const STACK_SIZE = 4;
+
+/** toFixed(2), so the figure is the one the calculations give, with thousands separators. */
+const money = value => '$' + value.toFixed(2).replace(/\B(?=(\d{3})+\.)/g, ',');
+const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
+
+/** The host of a bill's website, as the card shows it; a value that is no URL is shown as stored. */
+function siteName(website) {
+    if (!website) return '';
+    try {
+        return new URL(website).hostname.replace(/^www\./, '') || website;
+    } catch (_) {
+        return website;
+    }
+}
 
 export default function BillsTab() {
     const { bills, familyMembers, activeYear, loading, service, billingEvents } = useBillingData();
     const { showToast } = useToast();
     const readOnly = isYearReadOnly(activeYear);
 
-    // Composer state
     const [composerOpen, setComposerOpen] = useState(false);
-    const [billName, setBillName] = useState('');
-    const [amount, setAmount] = useState('');
-    const [frequency, setFrequency] = useState('monthly');
-    const [website, setWebsite] = useState('');
-    const [composerError, setComposerError] = useState('');
-
-    // Inline edit state
-    const [editingId, setEditingId] = useState(null);
-    const [editField, setEditField] = useState(null);
-    const [editValue, setEditValue] = useState('');
 
     // Split expand
     const [expandedSplits, setExpandedSplits] = useState(new Set());
@@ -54,49 +64,27 @@ export default function BillsTab() {
     // Service Credit dialog (#321) — the bill being credited.
     const [creditTarget, setCreditTarget] = useState(null);
 
+    const headingRef = useRef(null);
+    const addButtonRef = useRef(null);
+    // A removed bill takes the button that had focus with it.
+    const focusHeading = useRef(false);
+    useEffect(() => {
+        if (deleteTarget || !focusHeading.current) return;
+        focusHeading.current = false;
+        if (!document.activeElement || document.activeElement === document.body) headingRef.current?.focus();
+    });
+
     if (loading) return <p style={{ color: 'var(--color-text-muted)' }}>Loading…</p>;
 
-    function handleAdd(e) {
-        e.preventDefault();
-        setComposerError('');
-        try {
-            const bill = service.addBill({ name: billName, amount: parseFloat(amount), billingFrequency: frequency, website });
-            setBillName(''); setAmount(''); setFrequency('monthly'); setWebsite('');
-            setComposerOpen(false);
-            const freqLabel = frequency === 'annual' ? ' / year' : ' / month';
-            showToast('Bill added: ' + bill.name + ' ($' + bill.amount.toFixed(2) + freqLabel + ')');
-        } catch (err) {
-            setComposerError(err.message);
-        }
+    function closeComposer() {
+        setComposerOpen(false);
+        addButtonRef.current?.focus();
     }
 
-    function startEdit(billId, field, currentValue) {
-        setEditingId(billId);
-        setEditField(field);
-        setEditValue(String(currentValue || ''));
-    }
-
-    function saveEdit() {
-        if (editingId === null) return;
-        try {
-            const value = editField === 'amount' ? parseFloat(editValue) : editValue;
-            service.updateBill(editingId, { [editField]: value });
-            showToast('Bill updated');
-        } catch (err) {
-            showToast(err.message, { kind: 'failure' });
-        }
-        setEditingId(null);
-        setEditField(null);
-    }
-
-    function cancelEdit() {
-        setEditingId(null);
-        setEditField(null);
-    }
-
-    function handleEditKeyDown(e) {
-        if (e.key === 'Enter') saveEdit();
-        if (e.key === 'Escape') cancelEdit();
+    function onAdded(bill, frequency) {
+        closeComposer();
+        const freqLabel = frequency === 'annual' ? ' / year' : ' / month';
+        showToast('Bill added: ' + bill.name + ' ($' + bill.amount.toFixed(2) + freqLabel + ')');
     }
 
     function toggleSplit(billId) {
@@ -119,6 +107,7 @@ export default function BillsTab() {
     function executeDelete() {
         if (!deleteTarget) return;
         service.removeBill(deleteTarget.id);
+        focusHeading.current = true;
         showToast('Bill removed: ' + deleteTarget.name);
         setDeleteTarget(null);
     }
@@ -161,67 +150,45 @@ export default function BillsTab() {
             showToast('Website updated for ' + websiteTarget.name);
         } catch (err) {
             setWebsiteError(err.message);
+            return;
         }
         setWebsiteTarget(null);
         setWebsiteValue('');
         setWebsiteError('');
     }
 
+    // What the listed bills cost a year, and how many members are on at least one.
+    const annualTotal = bills.reduce((sum, bill) => sum + getBillAnnualAmount(bill), 0);
+    const onABill = familyMembers.filter(m => bills.some(bill => bill.members.includes(m.id))).length;
+
     return (
         <div className="bills-tab">
-            <div className="tab-header">
-                <h3>Bills ({bills.length})</h3>
+            <div className="tab-header members-header">
+                <div>
+                    <h3 ref={headingRef} tabIndex={-1}>Bills</h3>
+                    <p className="members-hint">
+                        {bills.length === 0
+                            ? 'No bills yet'
+                            : count(bills.length, 'bill') + ' · ' + money(annualTotal) + ' a year'
+                                + (onABill ? ' across ' + count(onABill, 'member') : '')
+                                + (activeYear ? ' · ' + activeYear.label : '')}
+                    </p>
+                </div>
                 {!readOnly && (
                     <button
-                        className="btn btn-sm btn-ink"
+                        ref={addButtonRef}
+                        type="button"
+                        className={'btn ' + (composerOpen ? 'btn-secondary' : 'btn-ink')}
+                        aria-expanded={composerOpen}
                         onClick={() => setComposerOpen(!composerOpen)}
                     >
-                        {composerOpen ? '− Cancel' : '+ Add Bill'}
+                        {composerOpen ? '− Cancel' : <><Icon name="plus" />Add bill</>}
                     </button>
                 )}
             </div>
 
             {composerOpen && !readOnly && (
-                <form className="composer-card" onSubmit={handleAdd}>
-                    <div className="composer-fields">
-                        <input
-                            className="composer-input"
-                            placeholder="Bill name *"
-                            value={billName}
-                            onChange={e => setBillName(e.target.value)}
-                            autoFocus
-                        />
-                        <input
-                            className="composer-input"
-                            placeholder="Amount *"
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            value={amount}
-                            onChange={e => setAmount(e.target.value)}
-                        />
-                        <div className="frequency-toggle">
-                            <button
-                                type="button"
-                                className={'frequency-option' + (frequency === 'monthly' ? ' active' : '')}
-                                onClick={() => setFrequency('monthly')}
-                            >Monthly</button>
-                            <button
-                                type="button"
-                                className={'frequency-option' + (frequency === 'annual' ? ' active' : '')}
-                                onClick={() => setFrequency('annual')}
-                            >Annual</button>
-                        </div>
-                        <input
-                            className="composer-input"
-                            placeholder="Website (optional)"
-                            value={website}
-                            onChange={e => setWebsite(e.target.value)}
-                        />
-                    </div>
-                    {composerError && <p className="composer-error">{composerError}</p>}
-                    <button type="submit" className="btn btn-sm btn-ink">Add Bill</button>
-                </form>
+                <BillComposer onAdd={data => service.addBill(data)} onAdded={onAdded} />
             )}
 
             {bills.length === 0 ? (
@@ -237,14 +204,10 @@ export default function BillsTab() {
                             bill={bill}
                             familyMembers={familyMembers}
                             readOnly={readOnly}
-                            editingId={editingId}
-                            editField={editField}
-                            editValue={editValue}
-                            setEditValue={setEditValue}
-                            onStartEdit={startEdit}
-                            onSaveEdit={saveEdit}
-                            onCancelEdit={cancelEdit}
-                            onEditKeyDown={handleEditKeyDown}
+                            onSave={fields => {
+                                service.updateBill(bill.id, fields);
+                                showToast('Bill updated');
+                            }}
                             splitExpanded={expandedSplits.has(bill.id)}
                             onToggleSplit={() => toggleSplit(bill.id)}
                             onToggleMember={handleToggleMember}
@@ -268,7 +231,7 @@ export default function BillsTab() {
 
             <ConfirmDialog
                 open={deleteTarget !== null}
-                title="Remove Bill"
+                title="Remove bill"
                 message={deleteTarget ? 'Remove ' + deleteTarget.name + '?' : ''}
                 confirmLabel="Remove"
                 destructive
@@ -355,61 +318,188 @@ export default function BillsTab() {
     );
 }
 
+/** Ties the service's refusal to the field it names; one about the year marks no field. */
+const FIELD_ERRORS = { name: /^Bill name/, amount: /^Amount/, website: /^Website/ };
+function fieldErrorProps(field, error, errorId) {
+    return FIELD_ERRORS[field].test(error) ? { 'aria-invalid': true, 'aria-describedby': errorId } : {};
+}
+
+function BillComposer({ onAdd, onAdded }) {
+    const [name, setName] = useState('');
+    const [amount, setAmount] = useState('');
+    const [frequency, setFrequency] = useState('monthly');
+    const [website, setWebsite] = useState('');
+    const [error, setError] = useState('');
+    const errorId = useId();
+
+    function submit(e) {
+        e.preventDefault();
+        setError('');
+        let bill;
+        try {
+            bill = onAdd({ name, amount: parseFloat(amount), billingFrequency: frequency, website });
+        } catch (err) {
+            setError(err.message);
+            return;
+        }
+        onAdded(bill, frequency);
+    }
+
+    const segment = (value, label) => (
+        <button
+            type="button"
+            className={'frequency-option' + (frequency === value ? ' active' : '')}
+            aria-pressed={frequency === value}
+            onClick={() => setFrequency(value)}
+        >{label}</button>
+    );
+
+    return (
+        <form className="composer-card bill-composer" aria-label="Add bill" onSubmit={submit}>
+            <div className="bill-composer-fields">
+                <input
+                    className="composer-input"
+                    placeholder="Bill name"
+                    aria-label="Bill name (required)"
+                    value={name}
+                    onChange={e => setName(e.target.value)}
+                    autoFocus
+                    {...fieldErrorProps('name', error, errorId)}
+                />
+                <input
+                    className="composer-input"
+                    placeholder="Amount"
+                    aria-label="Amount (required)"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={amount}
+                    onChange={e => setAmount(e.target.value)}
+                    {...fieldErrorProps('amount', error, errorId)}
+                />
+                <div className="frequency-toggle" role="group" aria-label="Billing frequency">
+                    {segment('monthly', 'Monthly')}
+                    {segment('annual', 'Annual')}
+                </div>
+                <input
+                    className="composer-input bill-composer-website"
+                    placeholder="Website (optional)—https://…"
+                    aria-label="Website (optional)"
+                    value={website}
+                    onChange={e => setWebsite(e.target.value)}
+                    {...fieldErrorProps('website', error, errorId)}
+                />
+            </div>
+            {error && <p className="composer-error" id={errorId} role="alert">{error}</p>}
+            <div className="member-form-foot">
+                <p className="members-hint">Name and amount are required. Assign members after adding.</p>
+                <button type="submit" className="btn btn-sm btn-ink">Add bill</button>
+            </div>
+        </form>
+    );
+}
+
+/** Inline edit of a bill's name and amount. Only what changed is saved, in one call. */
+function BillDetailsForm({ bill, onSave, onDone }) {
+    // What the form opened with: a field nobody touched is never sent.
+    const [opened] = useState({ name: bill.name, amount: bill.amount });
+    const [name, setName] = useState(String(opened.name || ''));
+    const [amount, setAmount] = useState(String(opened.amount || ''));
+    const [error, setError] = useState('');
+    const errorId = useId();
+
+    function submit(e) {
+        e.preventDefault();
+        setError('');
+        const changed = {};
+        if (name !== opened.name) changed.name = name;
+        const parsed = parseFloat(amount);
+        if (parsed !== opened.amount) changed.amount = parsed;
+        try {
+            if (Object.keys(changed).length > 0) onSave(changed);
+        } catch (err) {
+            setError(err.message);
+            return;
+        }
+        onDone();
+    }
+
+    return (
+        // noValidate: the service decides which amounts are accepted, not the step attribute.
+        <form
+            className="bill-edit"
+            aria-label={'Edit ' + bill.name}
+            onSubmit={submit}
+            onKeyDown={e => { if (e.key === 'Escape') onDone(); }}
+            noValidate
+        >
+            <div className="bill-edit-fields">
+                <label className="member-field">
+                    <span>Name</span>
+                    <input
+                        className="composer-input"
+                        value={name}
+                        onChange={e => setName(e.target.value)}
+                        autoFocus
+                        {...fieldErrorProps('name', error, errorId)}
+                    />
+                </label>
+                <label className="member-field">
+                    <span>{bill.billingFrequency === 'annual' ? 'Amount per year ($)' : 'Amount per month ($)'}</span>
+                    <input
+                        className="composer-input"
+                        type="number"
+                        step="0.01"
+                        value={amount}
+                        onChange={e => setAmount(e.target.value)}
+                        {...fieldErrorProps('amount', error, errorId)}
+                    />
+                </label>
+            </div>
+            {error && <p className="composer-error" id={errorId} role="alert">{error}</p>}
+            <div className="member-form-foot bill-edit-foot">
+                <button type="button" className="btn btn-sm btn-tertiary" onClick={onDone}>Cancel</button>
+                <button type="submit" className="btn btn-sm btn-ink">Save</button>
+            </div>
+        </form>
+    );
+}
+
 function BillCard({
-    bill, familyMembers, readOnly,
-    editingId, editField, editValue, setEditValue,
-    onStartEdit, onSaveEdit, onCancelEdit: _onCancelEdit, onEditKeyDown,
+    bill, familyMembers, readOnly, onSave,
     splitExpanded, onToggleSplit, onToggleMember,
     onDelete, onConvertFrequency, onEditWebsite, onViewHistory, onIssueServiceCredit,
     onUploadLogo, onRemoveLogo
 }) {
+    const titleId = useId();
     const logoInputRef = useRef(null);
+    const pencilRef = useRef(null);
+    const [editing, setEditing] = useState(false);
+    const wasEditing = useRef(false);
+    useEffect(() => {
+        if (wasEditing.current && !editing) pencilRef.current?.focus();
+        wasEditing.current = editing;
+    }, [editing]);
+
     const annualAmount = getBillAnnualAmount(bill);
     const isAnnual = bill.billingFrequency === 'annual';
-    const freqLabel = getBillFrequencyLabel(bill);
     const memberCount = bill.members.length;
+    const onBill = familyMembers.filter(m => bill.members.includes(m.id));
+    const stack = onBill.slice(0, STACK_SIZE);
+    const showForm = editing && !readOnly;
 
-    const perPersonDisplay = memberCount > 0
+    const perPerson = memberCount > 0
         ? (isAnnual
-            ? '$' + (annualAmount / memberCount).toFixed(2) + ' per person annually'
-            : '$' + (annualAmount / memberCount / 12).toFixed(2) + ' per person monthly')
-        : 'No members assigned yet';
-
-    const cadenceSummary = isAnnual
-        ? 'Billed annually · Monthly equivalent ≈ $' + getBillMonthlyAmount(bill).toFixed(2)
-        : 'Billed monthly · Annualized ≈ $' + annualAmount.toFixed(2);
-
+            ? money(annualAmount / memberCount) + ' per person annually'
+            : money(annualAmount / memberCount / 12) + ' per person monthly')
+        : '';
     const splitSummary = memberCount > 0
-        ? memberCount + ' member' + (memberCount !== 1 ? 's' : '') + ' · ' + perPersonDisplay
-        : perPersonDisplay;
-
-
-    function renderEditableField(field, value, className) {
-        if (editingId === bill.id && editField === field) {
-            return (
-                <input
-                    className="inline-edit-input"
-                    value={editValue}
-                    onChange={e => setEditValue(e.target.value)}
-                    onBlur={onSaveEdit}
-                    onKeyDown={onEditKeyDown}
-                    type={field === 'amount' ? 'number' : 'text'}
-                    step={field === 'amount' ? '0.01' : undefined}
-                    autoFocus
-                />
-            );
-        }
-        if (readOnly) return <span className={className}>{value}</span>;
-        return (
-            <span
-                className={className + ' editable'}
-                onClick={() => onStartEdit(bill.id, field, field === 'amount' ? bill.amount : value)}
-                title={'Click to edit ' + field}
-            >
-                {value}
-            </span>
-        );
-    }
+        ? count(memberCount, 'member') + ' · ' + perPerson
+        : 'No members assigned yet';
+    const cadence = isAnnual
+        ? 'Billed annually · monthly equivalent ≈ ' + money(getBillMonthlyAmount(bill))
+        : 'Billed monthly · annualized ≈ ' + money(annualAmount);
+    const site = siteName(bill.website);
 
     function handleLogoUpload(e) {
         const file = e.target.files && e.target.files[0];
@@ -438,102 +528,140 @@ function BillCard({
         e.target.value = '';
     }
 
+    const logo = <CompanyLogo logo={bill.logo} website={bill.website} name={bill.name} size={40} />;
+
     return (
-        <div className="bill-card">
-            <div className="bill-header-main">
-                <div className="bill-header">
-                    <div className="bill-header-left">
-                        <CompanyLogo logo={bill.logo} website={bill.website} name={bill.name} size={48} />
-                        {renderEditableField('name', bill.name, 'bill-title')}
-                    </div>
-                    <div className="bill-header-right">
-                        {renderEditableField('amount', '$' + bill.amount.toFixed(2) + freqLabel, 'bill-amount')}
-                        <div className="bill-derived-amount">{cadenceSummary}</div>
-                    </div>
-                </div>
+        <section className="bill-card" aria-labelledby={titleId}>
+            <div className={showForm ? 'bill-head bill-head--editing' : 'bill-head'}>
+                <div className="bill-logo-cell" aria-hidden="true">{logo}</div>
+                {showForm ? (
+                    <>
+                        <h4 className="visually-hidden" id={titleId}>{bill.name}</h4>
+                        <BillDetailsForm bill={bill} onSave={onSave} onDone={() => setEditing(false)} />
+                    </>
+                ) : (
+                    <>
+                        <div className="bill-info">
+                            <h4 className="bill-name" id={titleId}>{bill.name}</h4>
+                            <div className="bill-meta">{site ? site + ' · ' + cadence : cadence}</div>
+                        </div>
+                        <div className="bill-amount">
+                            {money(bill.amount)} <span>{isAnnual ? '/ year' : '/ month'}</span>
+                        </div>
+                        <div className="bill-card-actions">
+                            {!readOnly && (
+                                <button
+                                    ref={pencilRef}
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label={'Edit name or amount of ' + bill.name}
+                                    title="Edit name or amount"
+                                    onClick={() => setEditing(true)}
+                                >
+                                    <Icon name="pencil" />
+                                </button>
+                            )}
+                            <ActionMenu label={'Actions for ' + bill.name} keyboard>
+                                <ActionMenuItem onClick={() => onViewHistory(bill)}>
+                                    <Icon name="history" />View history
+                                </ActionMenuItem>
+                                {!readOnly && onIssueServiceCredit && memberCount > 0 && (
+                                    <ActionMenuItem onClick={() => onIssueServiceCredit(bill)}>
+                                        <Icon name="receipt" />Issue service credit…
+                                    </ActionMenuItem>
+                                )}
+                                {!readOnly && (
+                                    <ActionMenuItem onClick={() => onConvertFrequency(bill)}>
+                                        <Icon name="refresh" />{isAnnual ? 'Convert to monthly' : 'Convert to annual'}
+                                    </ActionMenuItem>
+                                )}
+                                {!readOnly && (
+                                    <ActionMenuItem onClick={() => onEditWebsite(bill)}>
+                                        <Icon name="link" />{bill.website ? 'Edit website' : 'Add website'}
+                                    </ActionMenuItem>
+                                )}
+                                {bill.website && /^https?:\/\//i.test(bill.website) && (
+                                    <ActionMenuItem onClick={() => window.open(bill.website, '_blank', 'noopener,noreferrer')}>
+                                        <Icon name="externalLink" />Open website
+                                    </ActionMenuItem>
+                                )}
+                                {!readOnly && (
+                                    <ActionMenuItem onClick={() => logoInputRef.current && logoInputRef.current.click()}>
+                                        <Icon name="upload" />{bill.logo ? 'Replace logo' : 'Upload logo'}
+                                    </ActionMenuItem>
+                                )}
+                                {!readOnly && bill.logo && (
+                                    <ActionMenuItem onClick={() => onRemoveLogo && onRemoveLogo(bill.id)}>
+                                        <Icon name="x" />Remove logo
+                                    </ActionMenuItem>
+                                )}
+                                {!readOnly && <ActionMenuSeparator />}
+                                {!readOnly && (
+                                    <ActionMenuItem onClick={() => onDelete(bill)} danger>
+                                        <Icon name="trash" />Remove bill…
+                                    </ActionMenuItem>
+                                )}
+                            </ActionMenu>
+                        </div>
+                    </>
+                )}
             </div>
 
-            <div className="bill-split-section">
-                {!splitExpanded ? (
-                    <div className="bill-split-collapsed">
-                        <span className="split-summary-text">{splitSummary}</span>
-                        {!readOnly && (
-                            <button className="btn-link" onClick={onToggleSplit}>Edit split</button>
-                        )}
-                    </div>
+            <div className="bill-split">
+                {splitExpanded ? (
+                    <strong className="bill-split-title">Split with</strong>
                 ) : (
-                    <div className="bill-split-expanded">
-                        <div className="split-header-row">
-                            <span className="split-header">Split with:</span>
-                            <button className="btn-link" onClick={onToggleSplit}>Collapse</button>
-                        </div>
-                        <div className="member-checkboxes">
-                            {familyMembers.map(member => (
-                                <div key={member.id} className="checkbox-item">
-                                    <input
-                                        type="checkbox"
-                                        id={'bill-' + bill.id + '-' + member.id}
-                                        checked={bill.members.includes(member.id)}
-                                        disabled={readOnly}
-                                        onChange={() => onToggleMember(bill.id, member.id)}
-                                    />
-                                    <label htmlFor={'bill-' + bill.id + '-' + member.id}>{member.name}</label>
-                                </div>
-                            ))}
-                        </div>
+                    <>
+                        {stack.length > 0 && (
+                            <span className="bill-split-avatars" aria-hidden="true">
+                                <span className="bill-avatar-stack">
+                                    {stack.map(m => <span key={m.id} className="settlement-avatar"><MemberAvatar member={m} /></span>)}
+                                </span>
+                                {onBill.length > stack.length && <span className="bill-avatar-more">+{onBill.length - stack.length}</span>}
+                            </span>
+                        )}
+                        <span className="bill-split-text">{splitSummary}</span>
+                    </>
+                )}
+                {/* One button for both states, so focus stays on it. A year that closes
+                    while the grid is open keeps the way to close it. */}
+                {(!readOnly || splitExpanded) && (
+                    <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        aria-expanded={splitExpanded}
+                        aria-label={(splitExpanded ? 'Done editing the split of ' : 'Edit split of ') + bill.name}
+                        onClick={onToggleSplit}
+                    >
+                        {splitExpanded ? 'Done' : 'Edit split'}
+                    </button>
+                )}
+                {splitExpanded && (
+                    <div className="bill-split-grid" role="group" aria-label={'Split ' + bill.name + ' with'}>
+                        {familyMembers.map(member => (
+                            <div key={member.id} className="checkbox-item">
+                                <input
+                                    type="checkbox"
+                                    id={'bill-' + bill.id + '-' + member.id}
+                                    checked={bill.members.includes(member.id)}
+                                    disabled={readOnly}
+                                    onChange={() => onToggleMember(bill.id, member.id)}
+                                />
+                                <label htmlFor={'bill-' + bill.id + '-' + member.id}>{member.name}</label>
+                            </div>
+                        ))}
                     </div>
                 )}
             </div>
 
-            <div className="bill-actions-row">
-                <ActionMenu label={'Actions for ' + bill.name}>
-                    <ActionMenuItem onClick={() => onViewHistory(bill)}>
-                        View History
-                    </ActionMenuItem>
-                    {!readOnly && onIssueServiceCredit && bill.members.length > 0 && (
-                        <ActionMenuItem onClick={() => onIssueServiceCredit(bill)}>
-                            Issue Service Credit
-                        </ActionMenuItem>
-                    )}
-                    {!readOnly && (
-                        <ActionMenuItem onClick={() => onConvertFrequency(bill)}>
-                            {isAnnual ? 'Convert to Monthly' : 'Convert to Annual'}
-                        </ActionMenuItem>
-                    )}
-                    {!readOnly && (
-                        <ActionMenuItem onClick={() => onEditWebsite(bill)}>
-                            {bill.website ? 'Edit Website' : 'Add Website'}
-                        </ActionMenuItem>
-                    )}
-                    {bill.website && /^https?:\/\//i.test(bill.website) && (
-                        <ActionMenuItem onClick={() => window.open(bill.website, '_blank', 'noopener,noreferrer')}>
-                            Open Website
-                        </ActionMenuItem>
-                    )}
-                    {!readOnly && (
-                        <ActionMenuItem onClick={() => logoInputRef.current && logoInputRef.current.click()}>
-                            {bill.logo ? 'Replace Logo' : 'Upload Logo'}
-                        </ActionMenuItem>
-                    )}
-                    {!readOnly && bill.logo && (
-                        <ActionMenuItem onClick={() => onRemoveLogo && onRemoveLogo(bill.id)}>
-                            Remove Logo
-                        </ActionMenuItem>
-                    )}
-                    {!readOnly && (
-                        <ActionMenuItem onClick={() => onDelete(bill)} danger>
-                            Remove Bill
-                        </ActionMenuItem>
-                    )}
-                </ActionMenu>
-                <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/svg+xml"
-                    style={{ display: 'none' }}
-                    onChange={handleLogoUpload}
-                />
-            </div>
-        </div>
+            <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/svg+xml"
+                aria-label={'Logo file for ' + bill.name}
+                style={{ display: 'none' }}
+                onChange={handleLogoUpload}
+            />
+        </section>
     );
 }
