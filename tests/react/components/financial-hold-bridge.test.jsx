@@ -93,9 +93,11 @@ describe('household integrity consumer contract', () => {
         const user = userEvent.setup();
         control.held.add(1);
         render(<SettlementBoard {...base} familyMembers={[{ ...members[0], linkedMembers: [2] }, members[1], members[2]]} readOnly={false} />);
-        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
-        await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: /Bob/ }));
+        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice & Bob' }));
+        await user.click(alice.getByText('Alice & Bob'));
+        // No breakdown to open: it would hold money. The members are still listed.
+        expect(alice.queryByRole('button', { name: /breakdown/ })).not.toBeInTheDocument();
+        expect(alice.getByText('Alice')).toBeInTheDocument();
         expect(alice.getByText('Bob')).toBeInTheDocument();
         expect(alice.queryByText(/\$/)).not.toBeInTheDocument();
         expect(alice.queryByText('Paid')).not.toBeInTheDocument();
@@ -124,9 +126,10 @@ describe('household integrity consumer contract', () => {
         control.state.familyMembers = [{ ...members[0], linkedMembers: [2], householdName: 'Cedar' }, members[1], members[2]];
         control.state.payments = [];
         const view = mount(<DashboardView />);
-        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
-        await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: 'More actions for Alice' }));
+        const cedar = within(screen.getByRole('region', { name: 'Settlement for Cedar household' }));
+        await user.click(cedar.getByText('Cedar household'));
+        expect(cedar.getByText('Contact').closest('li')).toHaveTextContent('Alice');
+        await user.click(cedar.getByRole('button', { name: 'More actions for Cedar household' }));
         await user.click(screen.getByRole('menuitem', { name: 'Email Invoice' }));
         expect(screen.getByRole('dialog', { name: 'Email Invoice for Alice' })).toBeInTheDocument();
         control.state.familyMembers = planHouseholdEdit(control.state.familyMembers,
@@ -136,9 +139,10 @@ describe('household integrity consumer contract', () => {
         expect(screen.getByRole('dialog', { name: 'Financial data unavailable' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Send Email' })).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Close', exact: true }));
-        const bob = within(screen.getByRole('region', { name: 'Settlement for Bob' }));
-        expect(bob.getByText('Cedar household · 2 members · contact Bob')).toBeInTheDocument();
-        await user.click(bob.getByText('Bob'));
+        const bob = within(screen.getByRole('region', { name: 'Settlement for Cedar household' }));
+        expect(bob.getByText('Alice & Bob · 2 members')).toBeInTheDocument();
+        await user.click(bob.getByText('Cedar household'));
+        expect(bob.getByText('Contact').closest('li')).toHaveTextContent('Bob');
         expect(bob.getByRole('status')).toHaveTextContent('Financial data unavailable');
         expect(bob.queryByText(/\$/)).not.toBeInTheDocument();
         expect(bob.queryByRole('button', { name: 'Text Invoice' })).not.toBeInTheDocument();
@@ -174,11 +178,11 @@ describe('household integrity consumer contract', () => {
             { contactId: 2, memberIds: [1, 2] }).familyMembers;
         control.state.payments = [];
         mount(<DashboardView />);
-        const bob = within(screen.getByRole('region', { name: 'Settlement for Bob' }));
-        expect(bob.getByText('Cedar household · 2 members · contact Bob')).toBeInTheDocument();
-        await user.click(bob.getByText('Bob'));
-        expect(bob.getByText('Household contact')).toBeInTheDocument();
-        await user.click(bob.getByRole('button', { name: 'More actions for Bob' }));
+        const bob = within(screen.getByRole('region', { name: 'Settlement for Cedar household' }));
+        expect(bob.getByText('Alice & Bob · 2 members')).toBeInTheDocument();
+        await user.click(bob.getByText('Cedar household'));
+        expect(bob.getByText('Contact').closest('li')).toHaveTextContent('Bob');
+        await user.click(bob.getByRole('button', { name: 'More actions for Cedar household' }));
         await user.click(screen.getByRole('menuitem', { name: 'Email Invoice' }));
         expect(screen.getByRole('dialog', { name: 'Email Invoice for Bob' })).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Send Email' }));

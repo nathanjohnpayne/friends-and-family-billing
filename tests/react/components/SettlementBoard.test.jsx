@@ -1,8 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SettlementBoard from '@/app/components/SettlementBoard.jsx';
-import { calculateSettlementMetrics } from '@/lib/calculations.js';
+import { calculateAnnualSummary, calculateSettlementMetrics, getDeferredUsageChargeTotalForMember, getHouseholdDeferredCharges, getHouseholdFinancials, getPaymentTotalForMember, getServiceCreditTotalForMember, getBilledUsageChargeTotalForMember } from '@/lib/calculations.js';
+import { projectHouseholdDisplay } from '@/lib/financial-display.js';
+import { planHouseholdEdit } from '@/lib/household.js';
+import { formatAnnualSummaryCurrency as money } from '@/lib/formatting.js';
 
 const members = [
     { id: 1, name: 'Alice', email: '', phone: '', avatar: '', linkedMembers: [3], paymentReceived: 0 },
@@ -14,10 +17,15 @@ const bills = [
     { id: 101, name: 'Internet', amount: 120, billingFrequency: 'monthly', members: [1, 2, 3] }
 ];
 
-/** Expand a card by clicking its header row */
+/** The card of the household that has a member called `name`, or undefined */
+function cardOf(name) {
+    return screen.queryAllByRole('region').find(r => new RegExp('\\b' + name + '\\b').test(
+        r.getAttribute('aria-label') + ' ' + r.querySelector('.settlement-card-meta').textContent));
+}
+
+/** Expand a household's card with its Details button */
 function expandCard(name) {
-    const card = screen.getByText(name).closest('.settlement-card-main');
-    fireEvent.click(card);
+    fireEvent.click(within(cardOf(name)).getByRole('button', { name: /^Details for / }));
 }
 
 /** "Credit" text on the board itself, excluding the filter bar's always-present Credit chip */
@@ -25,11 +33,19 @@ function creditOnBoard() {
     return screen.queryAllByText('Credit').filter(n => !n.closest('.settlement-filters'));
 }
 
-/** Toggle a linked member's bill breakdown by clicking their row */
-function toggleLinkedMember(name) {
-    const all = screen.getAllByText(name);
-    const el = all.map(n => n.closest('.settlement-linked-member')).find(Boolean);
-    fireEvent.click(el);
+/** A member's row in an expanded card */
+function memberRow(name) {
+    return screen.getByRole('button', { name: new RegExp('breakdown for ' + name + '$') }).closest('li');
+}
+
+/** Toggle one member's bill breakdown */
+function toggleMember(name) {
+    fireEvent.click(within(memberRow(name)).getByRole('button'));
+}
+
+/** [Owed, Paid, Balance or Credit] as printed in a card header or a member row */
+function figuresIn(element) {
+    return [...element.querySelectorAll('.settlement-summary-box')].map(box => box.lastElementChild.textContent);
 }
 
 /** Members with different bill sets: Alice on Internet only, Carol on Streaming only */
@@ -76,8 +92,8 @@ describe('SettlementBoard', () => {
 
     it('shows one top-level card per household or individual', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
-        const cards = screen.getAllByText(/^Individual$|· contact /);
-        expect(cards.length).toBe(2);
+        expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label')))
+            .toEqual(['Settlement for Alice & Carol', 'Settlement for Bob']);
     });
 
     it('shows outstanding status when unpaid', () => {
@@ -100,17 +116,17 @@ describe('SettlementBoard', () => {
     it('expands card to show bill breakdown', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        // The household contact's breakdown is labelled with their name and a neutral tag
-        expect(screen.getByText('Bill Breakdown for Alice')).toBeInTheDocument();
-        expect(screen.getByText('Household contact')).toBeInTheDocument();
-        expect(screen.getByText('Internet')).toBeInTheDocument();
+        expect(screen.getByText('Contact')).toBeInTheDocument();
+        expect(screen.queryByText('Internet')).toBeNull();
+        toggleMember('Alice');
+        expect(within(memberRow('Alice')).getByText('Internet')).toBeInTheDocument();
     });
 
-    it('shows linked member details in expanded view', () => {
+    it('shows every member as a row in the expanded view', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        const carolElements = screen.getAllByText('Carol');
-        expect(carolElements.length).toBeGreaterThanOrEqual(1);
+        const rows = within(screen.getByRole('list', { name: 'Members of Alice & Carol' })).getAllByRole('listitem');
+        expect(rows.map(r => r.querySelector('strong').textContent)).toEqual(['Alice', 'Carol']);
     });
 
     it('filters by status', () => {
@@ -122,7 +138,7 @@ describe('SettlementBoard', () => {
         const filterButtons = screen.getAllByRole('button');
         const settledChip = filterButtons.find(b => b.textContent.includes('Settled'));
         fireEvent.click(settledChip);
-        expect(screen.getByText('Alice')).toBeInTheDocument();
+        expect(cardOf('Alice')).toBeInTheDocument();
         expect(screen.queryByText('Bob')).toBeNull();
     });
 
@@ -144,8 +160,8 @@ describe('SettlementBoard', () => {
         const creditChip = screen.getAllByRole('button').find(b => b.classList.contains('settlement-filter-chip') && b.textContent.startsWith('Credit'));
         expect(within(creditChip).getByText('1')).toBeInTheDocument();
         fireEvent.click(creditChip);
-        expect(screen.getByText('Bob')).toBeInTheDocument();
-        expect(screen.queryByText('Alice')).toBeNull();
+        expect(cardOf('Bob')).toBeInTheDocument();
+        expect(cardOf('Alice')).toBeUndefined();
     });
 
     it('shows "no households" message when filter has no matches', () => {
@@ -156,9 +172,10 @@ describe('SettlementBoard', () => {
         expect(screen.getByText('No households match this filter.')).toBeInTheDocument();
     });
 
-    it('shows the household label with its member count and contact', () => {
+    it('titles a household without a surname by its members, with the member count', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
-        expect(screen.getByText('Household · 2 members · contact Alice')).toBeInTheDocument();
+        expect(within(cardOf('Alice')).getByText('Alice & Carol')).toBeInTheDocument();
+        expect(within(cardOf('Alice')).getByText('2 members')).toBeInTheDocument();
     });
 
     it('names the household from its stored name or shared surname', () => {
@@ -168,10 +185,12 @@ describe('SettlementBoard', () => {
             { id: 3, name: 'Anna Lindqvist', email: '', phone: '', avatar: '', linkedMembers: [], paymentReceived: 0 }
         ];
         const { rerender } = render(<SettlementBoard familyMembers={named} bills={bills} payments={[]} readOnly={false} />);
-        expect(screen.getByText('Lindqvist household · 2 members · contact Erik Lindqvist')).toBeInTheDocument();
+        expect(screen.getByText('Lindqvist household')).toBeInTheDocument();
+        expect(screen.getByText('Erik & Anna · 2 members')).toBeInTheDocument();
         const stored = named.map(m => m.id === 1 ? { ...m, householdName: 'Lake House' } : m);
         rerender(<SettlementBoard familyMembers={stored} bills={bills} payments={[]} readOnly={false} />);
-        expect(screen.getByText('Lake House household · 2 members · contact Erik Lindqvist')).toBeInTheDocument();
+        expect(screen.getByText('Lake House household')).toBeInTheDocument();
+        expect(screen.getByText('Erik & Anna · 2 members')).toBeInTheDocument();
     });
 
     it('shows Individual label for standalone members', () => {
@@ -179,14 +198,16 @@ describe('SettlementBoard', () => {
         expect(screen.getByText('Individual')).toBeInTheDocument();
     });
 
-    it('shows +N badge for linked members', () => {
+    it('shows one avatar per member in the header, and no +N badge', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
-        expect(screen.getByText('+1')).toBeInTheDocument();
+        expect(cardOf('Alice').querySelectorAll('.settlement-avatars > .settlement-avatar')).toHaveLength(2);
+        expect(cardOf('Bob').querySelectorAll('.settlement-avatars > .settlement-avatar')).toHaveLength(1);
+        expect(screen.queryByText(/^\+\d/)).toBeNull();
     });
 
-    it('shows summary boxes (Annual, Paid, Balance) including when settled', () => {
+    it('shows the Owed, Paid and Balance figures on every card', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
-        expect(screen.getAllByText('Annual').length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText('Owed')).toHaveLength(2);
         expect(screen.getAllByText('Paid').length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText('Balance').length).toBeGreaterThanOrEqual(1);
     });
@@ -196,6 +217,7 @@ describe('SettlementBoard', () => {
         expect(screen.getAllByText(/Details/).length).toBeGreaterThanOrEqual(1);
         expandCard('Alice');
         expect(screen.getByText(/Hide details/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Hide details for Alice & Carol' })).toHaveAttribute('aria-expanded', 'true');
     });
 
     it('shows Record Payment in expanded detail for outstanding members', () => {
@@ -283,7 +305,7 @@ describe('SettlementBoard', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
         // Open the overflow menu
-        const menuTrigger = screen.getByLabelText('More actions for Alice');
+        const menuTrigger = screen.getByLabelText('More actions for Alice & Carol');
         fireEvent.click(menuTrigger);
         expect(screen.getByText('Email Invoice')).toBeInTheDocument();
     });
@@ -292,7 +314,7 @@ describe('SettlementBoard', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
         // Open overflow menu for share links
-        const menuTrigger = screen.getByLabelText('More actions for Alice');
+        const menuTrigger = screen.getByLabelText('More actions for Alice & Carol');
         fireEvent.click(menuTrigger);
         expect(screen.getByText('Generate Share Link')).toBeInTheDocument();
         // Payment History appears in detail actions
@@ -316,13 +338,15 @@ describe('SettlementBoard', () => {
     it('shows breakdown total and household grand total', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
+        toggleMember('Alice');
         expect(screen.getByText(/Total \(Alice\)/)).toBeInTheDocument();
-        expect(screen.getByText('Household Total')).toBeInTheDocument();
+        expect(screen.getByText('Household total · 2 members')).toBeInTheDocument();
     });
 
     it('shows formula in bill breakdown', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
+        toggleMember('Alice');
         // Internet: $120/month × 12 ÷ 3 members = $480.00
         expect(screen.getByText(/\$120\.00 \/ month × 12 ÷ 3 members = \$480\.00/)).toBeInTheDocument();
     });
@@ -330,99 +354,103 @@ describe('SettlementBoard', () => {
     it('labels the household contact without hierarchy wording', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        expect(screen.getByText('Household contact')).toBeInTheDocument();
-        expect(screen.queryByText(/Primary Member|Linked Members|parent|child/i)).toBeNull();
+        expect(screen.getAllByText('Contact')).toHaveLength(1);
+        expect(within(memberRow('Alice')).getByText('Contact')).toBeInTheDocument();
+        expect(screen.queryByText(/Primary|Linked|Other Household|parent|child|head of|owner|payer/i)).toBeNull();
     });
 
-    it('shows the "Other Household Members" section label for households', () => {
+    it('draws every member row with the same structure, whoever the contact is', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        expect(screen.getByText('Other Household Members')).toBeInTheDocument();
+        const shape = row => [...row.querySelectorAll('*')].filter(n => !n.matches('.household-contact-tag'))
+            .map(n => n.tagName + '.' + (n.getAttribute('class') || ''));
+        expect(shape(memberRow('Carol'))).toEqual(shape(memberRow('Alice')));
+        expect(memberRow('Carol').parentElement).toBe(memberRow('Alice').parentElement);
     });
 
-    it('sections appear in order: contact breakdown, Other Household Members, Household Total', () => {
+    it('the household total comes once, after the member rows', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        const detail = document.querySelector('.settlement-card-detail');
-        const html = detail.innerHTML;
-        const primaryIdx = html.indexOf('Bill Breakdown for Alice');
-        const linkedIdx = html.indexOf('Other Household Members');
-        const totalIdx = html.indexOf('Household Total');
-        expect(primaryIdx).toBeGreaterThan(-1);
-        expect(linkedIdx).toBeGreaterThan(-1);
-        expect(totalIdx).toBeGreaterThan(-1);
-        expect(primaryIdx).toBeLessThan(linkedIdx);
-        expect(linkedIdx).toBeLessThan(totalIdx);
+        const total = screen.getByText(/^Household total/);
+        for (const name of ['Alice', 'Carol']) {
+            expect(memberRow(name).compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        }
     });
 
-    it('linked member row shows expand/collapse toggle indicator', () => {
+    it('a member row says whether its breakdown is shown', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        const hint = document.querySelector('.settlement-linked-toggle-hint');
-        expect(hint).not.toBeNull();
+        expect(screen.getByRole('button', { name: /^1 bill · show breakdown.* for Carol$/ })).toHaveAttribute('aria-expanded', 'false');
+        toggleMember('Carol');
+        expect(screen.getByRole('button', { name: /^1 bill · hide breakdown.* for Carol$/ })).toHaveAttribute('aria-expanded', 'true');
     });
 
-    it('linked member breakdown defaults to collapsed', () => {
+    it('every member breakdown in a household defaults to collapsed', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        expect(document.querySelector('.settlement-linked-breakdown')).toBeNull();
+        expect(screen.queryByText(/^Total \(/)).toBeNull();
     });
 
-    it('clicking linked member row expands their bill breakdown', () => {
+    it('a member toggle expands that member’s bill breakdown', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        toggleLinkedMember('Carol');
-        expect(document.querySelector('.settlement-linked-breakdown')).not.toBeNull();
+        toggleMember('Carol');
+        expect(within(memberRow('Carol')).getByText('Total (Carol)')).toBeInTheDocument();
     });
 
-    it('shows "Same bills as [primary]" when bill sets match', () => {
+    it('lists a member’s own bills even when another member has the same ones', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        toggleLinkedMember('Carol');
-        expect(screen.getByText('Same bills as Alice')).toBeInTheDocument();
+        toggleMember('Carol');
+        expect(within(memberRow('Carol')).getByText('Internet')).toBeInTheDocument();
+        expect(screen.queryByText(/Same bills as/)).toBeNull();
     });
 
     it('shows individual formulas when bill sets differ', () => {
         render(<SettlementBoard familyMembers={differentBillMembers} bills={differentBills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        toggleLinkedMember('Carol');
-        expect(screen.getByText('Streaming')).toBeInTheDocument();
-        expect(screen.queryByText(/Same bills as/)).toBeNull();
+        toggleMember('Carol');
+        expect(within(memberRow('Carol')).getByText('Streaming')).toBeInTheDocument();
+        expect(within(memberRow('Carol')).queryByText('Internet')).toBeNull();
     });
 
-    it('linked member breakdown total matches Annual figure', () => {
+    it('a member’s breakdown total matches their Owed figure', () => {
         render(<SettlementBoard familyMembers={differentBillMembers} bills={differentBills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        toggleLinkedMember('Carol');
+        toggleMember('Carol');
         // Carol's Streaming: $24/month × 12 ÷ 2 members = $144.00
         const totalRow = screen.getByText(/Total \(Carol\)/).closest('.settlement-breakdown-total');
         expect(totalRow).not.toBeNull();
         expect(totalRow.textContent).toContain('$144.00');
+        expect(figuresIn(memberRow('Carol'))[0]).toBe('$144.00');
     });
 
-    it('linked member expand/collapse is independent per member', () => {
+    it('member expand/collapse is independent per member', () => {
         render(<SettlementBoard familyMembers={twoLinkedMembers} bills={twoLinkedBills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        toggleLinkedMember('Carol');
-        // Carol expanded, Dave still collapsed
-        const breakdowns = document.querySelectorAll('.settlement-linked-breakdown');
-        expect(breakdowns.length).toBe(1);
+        toggleMember('Carol');
+        // Carol expanded, Alice and Dave still collapsed
+        expect(screen.getAllByText(/^Total \(/).map(n => n.textContent)).toEqual(['Total (Carol)']);
     });
 
-    it('all linked breakdowns default to collapsed across cards', () => {
+    it('a household of one opens straight to its breakdown, with no contact tag or repeated total', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
         expandCard('Bob');
-        expect(document.querySelectorAll('.settlement-linked-breakdown').length).toBe(0);
+        expect(screen.getAllByText(/^Total \(/).map(n => n.textContent)).toEqual(['Total (Bob)']);
+        const bob = within(cardOf('Bob'));
+        expect(bob.queryByText('Contact')).toBeNull();
+        expect(bob.queryByText(/^Household total|^Total$/)).toBeNull();
+        toggleMember('Bob');
+        expect(screen.queryByText('Total (Bob)')).toBeNull();
     });
 
-    it('shows Annual/Paid/Balance boxes on linked member rows', () => {
+    it('shows Owed, Paid and Balance on every member row', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        // Linked member (Carol) should have the same box layout
-        const annualLabels = screen.getAllByText('Annual');
-        // At least 2: one in header, one for linked member Carol
-        expect(annualLabels.length).toBeGreaterThanOrEqual(2);
+        for (const name of ['Alice', 'Carol']) {
+            for (const label of ['Owed', 'Paid', 'Balance']) expect(within(memberRow(name)).getByText(label)).toBeInTheDocument();
+        }
     });
 
     it('shows the Households count', () => {
@@ -490,10 +518,7 @@ describe('SettlementBoard — household credit', () => {
         ];
         render(<SettlementBoard familyMembers={members} bills={bills} payments={payments} readOnly={false} />);
         expandCard('Alice');
-        const carolRow = screen.getAllByText('Carol')
-            .map(n => n.closest('.settlement-linked-member'))
-            .find(Boolean);
-        expect(within(carolRow).getByText('Settled')).toBeInTheDocument();
+        expect(within(memberRow('Carol')).getByText('Settled')).toBeInTheDocument();
         expect(creditOnBoard()).toHaveLength(0);
     });
 
@@ -799,23 +824,23 @@ describe('SettlementBoard — Issue Refund', () => {
 
 describe('SettlementBoard — carried opening balance (#322)', () => {
     // Each member owes $480/yr ($120/mo ÷ 3). Bob is solo.
-    it('a carried credit lowers the household Annual total and settles at the reduced amount', () => {
+    it('a carried credit lowers the household Owed total and settles at the reduced amount', () => {
         // Bob carries a −180 credit → effective owed 300. Pay 250 (< reduced owed)
-        // so the Annual box (300) and Paid box (250) differ and the Annual is checkable.
+        // so the Owed (300) and Paid (250) figures differ and the Owed is checkable.
         const owedAdjustments = [
             { id: 's1', memberId: 2, kind: 'carry_opening', amount: -180, status: 'carried_in', fromYear: '2025' }
         ];
         const payments = [{ id: 'source-27', memberId: 2, amount: 250, method: 'cash' }];
         render(<SettlementBoard familyMembers={members} bills={bills} payments={payments} owedAdjustments={owedAdjustments} readOnly={false} />);
         const card = screen.getByText('Bob').closest('.settlement-card');
-        // Annual box shows the reduced 300 (not the full 480); Balance is the 50 shortfall.
-        const annualBox = within(card).getByText('Annual').closest('.settlement-summary-box');
-        expect(within(annualBox).getByText('$300.00')).toBeInTheDocument();
+        // Owed shows the reduced 300 (not the full 480); Balance is the 50 shortfall.
+        const owedBox = within(card).getByText('Owed').closest('.settlement-summary-box');
+        expect(within(owedBox).getByText('$300.00')).toBeInTheDocument();
         const balanceBox = within(card).getByText('Balance').closest('.settlement-summary-box');
         expect(within(balanceBox).getByText('$50.00')).toBeInTheDocument(); // 300 owed − 250 paid
     });
 
-    it('a carried charge raises the household Annual total and surfaces a collectable balance', () => {
+    it('a carried charge raises the household Owed total and surfaces a collectable balance', () => {
         // Bob carries a +120 charge → effective owed 600; pays 480 → owes 120.
         const owedAdjustments = [
             { id: 's1', memberId: 2, kind: 'carry_opening', amount: 120, status: 'carried_in', fromYear: '2025' }
@@ -823,8 +848,8 @@ describe('SettlementBoard — carried opening balance (#322)', () => {
         const payments = [{ id: 'source-28', memberId: 2, amount: 480, method: 'cash' }];
         render(<SettlementBoard familyMembers={members} bills={bills} payments={payments} owedAdjustments={owedAdjustments} readOnly={false} />);
         const card = screen.getByText('Bob').closest('.settlement-card');
-        const annualBox = within(card).getByText('Annual').closest('.settlement-summary-box');
-        expect(within(annualBox).getByText('$600.00')).toBeInTheDocument();   // raised Annual
+        const owedBox = within(card).getByText('Owed').closest('.settlement-summary-box');
+        expect(within(owedBox).getByText('$600.00')).toBeInTheDocument();   // raised Owed
         const balanceBox = within(card).getByText('Balance').closest('.settlement-summary-box');
         expect(within(balanceBox).getByText('$120.00')).toBeInTheDocument();  // collectable Balance
     });
@@ -885,7 +910,7 @@ describe('SettlementBoard — open Review Requests (RD-03)', () => {
     it('filters the board to households with an open request', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} disputes={reviewOnCarol} readOnly={false} />);
         fireEvent.click(screen.getByRole('button', { name: 'Open review 1' }));
-        expect(screen.getByText('Alice')).toBeInTheDocument();
+        expect(cardOf('Alice')).toBeInTheDocument();
         expect(screen.queryByText('Bob')).toBeNull();
     });
 
@@ -897,7 +922,7 @@ describe('SettlementBoard — open Review Requests (RD-03)', () => {
 
     it('marks the household card with a Review request badge beside its settlement badge', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} disputes={reviewOnCarol} readOnly={false} />);
-        const alice = screen.getByText('Alice').closest('.settlement-card');
+        const alice = cardOf('Alice');
         expect(within(alice).getByText('Review request')).toBeInTheDocument();
         expect(within(alice).getByText('Outstanding')).toBeInTheDocument();
         const bob = screen.getByText('Bob').closest('.settlement-card');
@@ -974,7 +999,7 @@ describe('activated household cent decisions', () => {
 
 
 describe('canonical household display with preserved member lines', () => {
-    it('shows .58 Annual beside .57 Paid and .01 due in the actual card and payment dialog', async () => {
+    it('shows .58 Owed beside .57 Paid and .01 due in the actual card and payment dialog', async () => {
         const user = userEvent.setup();
         render(<SettlementBoard familyMembers={[{ ...members[0], linkedMembers: [] }, members[1]]}
             bills={[{ ...bills[0], amount: 1.15, billingFrequency: 'annual', members: [1, 2] }]}
@@ -993,11 +1018,251 @@ describe('canonical household display with preserved member lines', () => {
         render(<SettlementBoard familyMembers={members} bills={[{ ...bills[0], amount: 100, billingFrequency: 'annual' }]}
             payments={[]} owedAdjustments={[{ id: 'seed', memberId: 1, kind: 'carry_opening', status: 'carried_in', amount: -20 }]}
             readOnly={false} />);
-        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
+        const alice = within(screen.getByRole('region', { name: 'Settlement for Alice & Carol' }));
         expect(alice.getAllByText('$46.67').length).toBeGreaterThan(0);
-        await user.click(alice.getByText('Alice'));
+        await user.click(alice.getByText('Alice & Carol'));
         expect(alice.getAllByText('$33.33').length).toBeGreaterThan(0);
-        expect(alice.getByText('Household Total')).toBeInTheDocument();
+        expect(alice.getByText('Household total · 2 members')).toBeInTheDocument();
         expect(alice.queryByText('$46.66')).not.toBeInTheDocument();
+    });
+});
+
+// ──────────────── Households of peers (#554) ────────────────
+//
+// Expected figures are read from the calculation functions, never typed in, so a
+// card or row that drifts from the settlement authority fails here.
+
+const person = (id, name, linkedMembers = []) => ({ id, name, email: '', phone: '', avatar: '', linkedMembers });
+const cents = text => Math.round(Number(text.replace(/[^\d.]/g, '')) * 100);
+
+describe('SettlementBoard — households of peers (#554)', () => {
+    const user = () => userEvent.setup();
+    // Roster order is Ada, Tobi, Sam, Zara; Tobi is the contact of the Okafor household.
+    const roster = [person(1, 'Ada Okafor'), person(2, 'Tobi Okafor', [4, 1]), person(3, 'Sam Whitfield'), person(4, 'Zara Okafor')];
+    const contact = roster[1];
+    const source = {
+        familyMembers: roster,
+        bills: [
+            { id: 'mobile', name: 'Mobile', amount: 180, billingFrequency: 'monthly', members: [1, 2, 3, 4] },
+            { id: 'cloud', name: 'Cloud', amount: 120, billingFrequency: 'annual', members: [1, 3] }
+        ],
+        payments: [
+            { id: 'p1', memberId: 1, amount: 600, method: 'cash' },
+            { id: 'p2', memberId: 2, amount: 100.25, method: 'cash' },
+            { id: 'p3', memberId: 3, amount: 615, method: 'cash' }
+        ],
+        creditAdjustments: [],
+        owedAdjustments: [
+            { id: 's1', memberId: 1, billId: 'mobile', kind: 'service_credit', status: 'active', amount: 12.5, reason: 'Outage' },
+            { id: 's2', memberId: 4, billId: 'mobile', kind: 'service_credit', status: 'active', amount: 12.5, reason: 'Outage' },
+            { id: 'u1', memberId: 4, kind: 'usage_charge', status: 'billed', amount: 31.4 },
+            { id: 'u2', memberId: 1, kind: 'usage_charge', status: 'deferred', amount: 20 },
+            { id: 'u3', memberId: 4, kind: 'usage_charge', status: 'deferred', amount: 30.5 },
+            { id: 'seed', memberId: 2, kind: 'carry_opening', status: 'carried_in', fromYear: '2025', amount: -75 }
+        ]
+    };
+    const board = (overrides = {}, props = {}) => render(<SettlementBoard {...source} {...overrides} readOnly={false}
+        onIssueRefund={() => {}} onRecordPayment={() => {}} {...props} />);
+    const header = name => figuresIn(cardOf(name).querySelector('.settlement-card-main'));
+
+    it('lists members in roster order with the Contact tag on the contact, even when not first', () => {
+        board();
+        expandCard('Tobi');
+        const rows = within(screen.getByRole('list', { name: 'Members of Okafor household' })).getAllByRole('listitem');
+        expect(rows.map(r => r.querySelector('strong').textContent)).toEqual(['Ada Okafor', 'Tobi Okafor', 'Zara Okafor']);
+        expect(rows.map(r => !!within(r).queryByText('Contact'))).toEqual([false, true, false]);
+        expect(within(cardOf('Tobi')).getByText('Ada, Tobi & Zara · 3 members')).toBeInTheDocument();
+    });
+
+    it('prints the household figures of getHouseholdFinancials on the header and at the foot', () => {
+        board();
+        const expected = getHouseholdFinancials(contact, source);
+        expect(expected.balance).toBeGreaterThan(0);
+        const printed = [expected.owed, expected.grossPaid, expected.balance].map(money);
+        expect(header('Tobi')).toEqual(printed);
+        expandCard('Tobi');
+        expect(screen.getByText('Household total · 3 members').nextElementSibling.textContent)
+            .toBe(printed[0] + ' owed · ' + printed[1] + ' paid · ' + printed[2] + ' balance');
+    });
+
+    it('gives each member their own bills, payments, Service Credits and billed charges', () => {
+        board();
+        expandCard('Tobi');
+        const summary = calculateAnnualSummary(roster, source.bills);
+        for (const member of [roster[0], roster[1], roster[3]]) {
+            const owed = summary[member.id].total - getServiceCreditTotalForMember(source.owedAdjustments, member.id)
+                + getBilledUsageChargeTotalForMember(source.owedAdjustments, member.id);
+            const paid = getPaymentTotalForMember(source.payments, member.id);
+            expect(figuresIn(memberRow(member.name))).toEqual([money(owed), money(paid), owed > paid ? money(owed - paid) : 'Paid']);
+        }
+        toggleMember('Zara Okafor');
+        const zara = within(memberRow('Zara Okafor'));
+        expect(zara.getByText('Service credits').nextElementSibling).toHaveTextContent('−' + money(getServiceCreditTotalForMember(source.owedAdjustments, 4)));
+        expect(zara.getByText('Usage charges billed').nextElementSibling).toHaveTextContent(money(getBilledUsageChargeTotalForMember(source.owedAdjustments, 4)));
+        expect(zara.getByText('Owed (Zara Okafor)').nextElementSibling.textContent).toBe(figuresIn(memberRow('Zara Okafor'))[0]);
+    });
+
+    it('adds up: member rows and the household’s carried line make the household total', () => {
+        board();
+        expandCard('Tobi');
+        const rows = ['Ada Okafor', 'Tobi Okafor', 'Zara Okafor'].map(name => figuresIn(memberRow(name)).map(cents));
+        const display = projectHouseholdDisplay(source, contact);
+        // The seed is stored on Tobi, but it is the household's: not in Tobi's row, listed once.
+        const carried = screen.getAllByText(/^Credit carried from last year/);
+        expect(carried).toHaveLength(1);
+        expect(carried[0].nextElementSibling.textContent).toBe('−' + money(-display.O));
+        const sum = column => rows.reduce((total, row) => total + row[column], 0);
+        expect(sum(0) + display.cents.O).toBe(cents(header('Tobi')[0]));
+        expect(sum(1)).toBe(cents(header('Tobi')[1]));
+    });
+
+    it('keeps pending charges out of every owed figure and shows them on the card and on their member', () => {
+        board();
+        const pending = getHouseholdDeferredCharges(contact, source.owedAdjustments);
+        const card = within(cardOf('Tobi'));
+        expect(card.getByText(/Pending charges:/)).toHaveTextContent('Pending charges: ' + money(pending.total) + ' (' + pending.count + ' charges)');
+        const withPending = header('Tobi');
+        expandCard('Tobi');
+        toggleMember('Ada Okafor');
+        toggleMember('Zara Okafor');
+        const lines = screen.getAllByText('Pending usage charges, not yet billed').map(n => n.nextElementSibling.textContent);
+        expect(lines).toEqual([1, 4].map(id => money(getDeferredUsageChargeTotalForMember(source.owedAdjustments, id))));
+        expect(lines.reduce((total, text) => total + cents(text), 0)).toBe(Math.round(pending.total * 100));
+        cleanup();
+        board({ owedAdjustments: source.owedAdjustments.filter(row => row.status !== 'deferred') });
+        expect(header('Tobi')).toEqual(withPending);
+    });
+
+    it('changing the contact moves only the tag', () => {
+        const snapshot = () => ({ header: header('Tobi'), rows: ['Ada Okafor', 'Tobi Okafor', 'Zara Okafor'].map(name => figuresIn(memberRow(name))),
+            tags: screen.getAllByText('Contact').map(n => n.closest('li').querySelector('strong').textContent) });
+        board();
+        expandCard('Tobi');
+        const before = snapshot();
+        cleanup();
+        board({ familyMembers: planHouseholdEdit(roster, { contactId: 1, memberIds: [1, 2, 4] }).familyMembers });
+        expandCard('Tobi');
+        const after = snapshot();
+        expect(before.tags).toEqual(['Tobi Okafor']);
+        expect(after).toEqual({ ...before, tags: ['Ada Okafor'] });
+    });
+
+    it('lists a refund once for the household, never on the contact’s row', () => {
+        const overpaid = { ...source, owedAdjustments: [], payments: [{ id: 'p', memberId: 2, amount: 2000 }] };
+        const refunded = { ...overpaid, creditAdjustments: [{ id: 'r', memberId: 2, type: 'refund', status: 'recorded',
+            amount: getHouseholdFinancials(contact, overpaid).credit }] };
+        board(refunded);
+        const expected = getHouseholdFinancials(contact, refunded);
+        expect(expected.credit).toBe(0);
+        expandCard('Tobi');
+        expect(figuresIn(memberRow('Tobi Okafor'))).toEqual([money(calculateAnnualSummary(roster, source.bills)[2].total), money(2000), 'Paid']);
+        expect(screen.getByText(/^Refunded or carried forward/).nextElementSibling.textContent).toBe(money(expected.creditAdjustmentTotal));
+        expect(screen.getByText('Household total · 3 members').nextElementSibling).toHaveTextContent(money(expected.owed) + ' owed · ' + money(2000) + ' paid · settled');
+    });
+
+    it('explains a one-person card whose carried credit makes its total differ from its bills', () => {
+        const carried = { ...source, owedAdjustments: [{ id: 'seed', memberId: 3, kind: 'carry_opening', status: 'carried_in', amount: -40 }] };
+        board(carried);
+        const expected = getHouseholdFinancials(roster[2], carried);
+        expect(header('Sam')).toEqual([money(expected.owed), money(expected.grossPaid), money(expected.credit)]);
+        expandCard('Sam');
+        expect(screen.getByText(/^Credit carried from last year/)).toBeInTheDocument();
+        expect(screen.getByText('Total').nextElementSibling).toHaveTextContent(money(expected.owed) + ' owed · ' + money(expected.grossPaid) + ' paid · ' + money(expected.credit) + ' credit');
+    });
+
+    it('a household of one shows the same figures and status on its row as on its card', () => {
+        const row = () => memberRow('Sam Whitfield');
+        for (const [payments, label] of [[[], 'Outstanding'], [[{ id: 'p', memberId: 3, amount: 900 }], 'Credit']]) {
+            board({ payments });
+            expandCard('Sam');
+            expect(figuresIn(row())).toEqual(header('Sam'));
+            expect(row().querySelector('.settlement-member-status')).toHaveTextContent(label);
+            cleanup();
+        }
+    });
+
+    describe('refund reported not received (ADR 0003)', () => {
+        const refundRow = { id: 'r1', memberId: 3, type: 'refund', status: 'recorded', amount: 15 };
+        const paid = { owedAdjustments: [], creditAdjustments: [refundRow], payments: [{ id: 'p3', memberId: 3, amount: 675 }] };
+        const reopened = { reopenedAdjustmentIds: new Set(['r1']) };
+
+        it('shows the pill and withholds Issue Refund with a written explanation', () => {
+            board(paid, reopened);
+            const credit = getHouseholdFinancials(roster[2], { ...source, ...paid }, reopened).credit;
+            expect(credit).toBeGreaterThan(0);
+            const sam = within(cardOf('Sam'));
+            expect(header('Sam')[2]).toBe(money(credit));
+            expect(sam.getByText(money(refundRow.amount) + ' refund reported not received')).toBeInTheDocument();
+            expandCard('Sam');
+            expect(sam.queryByRole('button', { name: 'Issue Refund' })).toBeNull();
+            expect(sam.getByText(/Issue Refund is not available while this household’s refund is reported not received/)).toBeInTheDocument();
+            expect(sam.getByRole('button', { name: 'Payment History' })).toBeInTheDocument();
+        });
+
+        it('withholds it even when the household holds more credit than the reported refund', () => {
+            board({ ...paid, payments: [{ id: 'p3', memberId: 3, amount: 900 }] }, reopened);
+            expandCard('Sam');
+            expect(screen.queryByRole('button', { name: 'Issue Refund' })).toBeNull();
+        });
+
+        it('offers Issue Refund again once the report is resolved and credit remains', () => {
+            board({ ...paid, payments: [{ id: 'p3', memberId: 3, amount: 900 }] }, { reopenedAdjustmentIds: new Set() });
+            expandCard('Sam');
+            expect(screen.getByRole('button', { name: 'Issue Refund' })).toBeInTheDocument();
+            expect(screen.queryByText(/not received/)).toBeNull();
+        });
+
+        it('closes an open refund dialog when a report arrives', () => {
+            const props = { ...source, ...paid, payments: [{ id: 'p3', memberId: 3, amount: 900 }], readOnly: false };
+            const view = render(<SettlementBoard {...props} />);
+            expandCard('Sam');
+            fireEvent.click(screen.getByRole('button', { name: 'Issue Refund' }));
+            expect(screen.getByRole('dialog', { name: 'Issue Refund' })).toBeInTheDocument();
+            view.rerender(<SettlementBoard {...props} {...reopened} />);
+            expect(screen.queryByRole('dialog')).toBeNull();
+        });
+
+        it('does not touch another household, nor a refund that was cancelled', () => {
+            board({ ...paid, creditAdjustments: [{ ...refundRow, status: 'cancelled' }] }, reopened);
+            expect(screen.queryByText(/reported not received/)).toBeNull();
+            expandCard('Sam');
+            expect(screen.getByRole('button', { name: 'Issue Refund' })).toBeInTheDocument();
+        });
+    });
+
+    it('reaches details, a breakdown and every action by keyboard alone', async () => {
+        const u = user();
+        const calls = vi.fn();
+        const withPhone = roster.map(m => (m.id === 2 ? { ...m, phone: '+14155550101' } : m));
+        board({ familyMembers: withPhone }, { onViewHistory: id => calls('history', id), onAddCharge: id => calls('add', id),
+            onBillCharges: id => calls('bill', id), onTextInvoice: id => calls('text', id), onEmailInvoice: id => calls('email', id),
+            onGenerateShareLink: id => calls('share', id), onManageShareLinks: id => calls('manage', id) });
+        const tabTo = async name => {
+            for (let i = 0; i < 40; i++) {
+                if (document.activeElement === screen.queryByRole('button', { name })) return;
+                await u.tab();
+            }
+            throw new Error('not reachable by Tab: ' + name);
+        };
+        await tabTo('Details for Okafor household');
+        await u.keyboard('{Enter}');
+        await tabTo(/show breakdown.* for Ada Okafor$/);
+        await u.keyboard(' ');
+        expect(screen.getByText('Total (Ada Okafor)')).toBeInTheDocument();
+        for (const name of ['Payment History', 'Add Charge', 'Bill Charges', 'Text Invoice']) {
+            await tabTo(name);
+            await u.keyboard('{Enter}');
+        }
+        for (const item of ['Email Invoice', 'Generate Share Link', 'Manage Share Links']) {
+            if (!screen.queryByRole('menu')) { await tabTo('More actions for Okafor household'); await u.keyboard('{Enter}'); }
+            while (document.activeElement !== screen.getByRole('menuitem', { name: item })) await u.tab();
+            await u.keyboard('{Enter}');
+        }
+        // Household actions still go to the contact.
+        expect(calls.mock.calls).toEqual(['history', 'add', 'bill', 'text', 'email', 'share', 'manage'].map(name => [name, 2]));
+        screen.getByRole('button', { name: 'Details for Sam Whitfield' });
+        screen.getByRole('button', { name: 'Record Payment' }).focus();
+        await u.keyboard('{Enter}');
+        expect(screen.getByRole('dialog', { name: 'Record Payment' })).toHaveTextContent('For: Okafor household');
     });
 });
