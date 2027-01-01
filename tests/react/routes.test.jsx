@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 // ── Shared mocks ────────────────────────────────────────────────────
@@ -102,13 +102,13 @@ describe('Routes — authenticated user', () => {
 
     it('redirects /login to /dashboard when signed in (GuestRoute)', async () => {
         await renderAuthenticatedRoute(['/login']);
-        expect(await screen.findByText('Dashboard')).toBeInTheDocument();
+        expect(within(await screen.findByRole('navigation', { name: 'Main' })).getByText('Dashboard')).toBeInTheDocument();
         expect(screen.queryByText('Sign in to continue')).toBeNull();
     });
 
     it('shows dashboard with nav bar when signed in', async () => {
         await renderAuthenticatedRoute(['/dashboard']);
-        expect(await screen.findByText('Dashboard')).toBeInTheDocument();
+        expect(within(await screen.findByRole('navigation', { name: 'Main' })).getByText('Dashboard')).toBeInTheDocument();
         // User menu shows username derived from email
         expect(screen.getByText('a')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /a/i })).toBeInTheDocument();
@@ -116,14 +116,14 @@ describe('Routes — authenticated user', () => {
 
     it('redirects / to /dashboard and renders nav', async () => {
         await renderAuthenticatedRoute(['/']);
-        expect(await screen.findByText('Dashboard')).toBeInTheDocument();
-        expect(screen.getByText('Manage')).toBeInTheDocument();
-        expect(screen.getByText('Settings')).toBeInTheDocument();
+        expect(within(await screen.findByRole('navigation', { name: 'Main' })).getByText('Dashboard')).toBeInTheDocument();
+        expect(within(screen.getByRole('navigation', { name: 'Main tab bar' })).getByText('Manage')).toBeInTheDocument();
+        expect(within(screen.getByRole('navigation', { name: 'Main' })).getByText('Settings')).toBeInTheDocument();
     });
 
     it('redirects unknown routes to /dashboard', async () => {
         await renderAuthenticatedRoute(['/unknown']);
-        expect(await screen.findByText('Dashboard')).toBeInTheDocument();
+        expect(within(await screen.findByRole('navigation', { name: 'Main' })).getByText('Dashboard')).toBeInTheDocument();
     });
 
     it('renders manage view with tab navigation', async () => {
@@ -193,7 +193,7 @@ describe('Routes — sign-up verification notice survives the auth redirect', ()
         await user.click(screen.getByRole('button', { name: 'Create Account' }));
 
         // GuestRoute redirected to the dashboard (LoginView is gone)...
-        expect(await screen.findByText('Dashboard')).toBeInTheDocument();
+        expect(within(await screen.findByRole('navigation', { name: 'Main' })).getByText('Dashboard')).toBeInTheDocument();
         expect(screen.queryByText('Create your account')).toBeNull();
         // ...and the AppShell notice carries the failed-send message and a resend control.
         expect(await screen.findByText(/couldn.t send your verification email when you signed up/i)).toBeInTheDocument();

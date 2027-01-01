@@ -4,6 +4,7 @@
  */
 import { useState } from 'react';
 import { calculateAnnualSummary, getPaymentTotalForMember, isLinkedToAnyone, getHouseholdFinancials } from '../../lib/calculations.js';
+import { isActionableReview } from '../../lib/validation.js';
 import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
 import StatusBadge, { StatusGlyph, getPaymentStatus } from './StatusBadge.jsx';
 import ActionMenu, { ActionMenuItem } from './ActionMenu.jsx';
@@ -41,11 +42,6 @@ const PAYMENT_METHODS = [
     { value: 'other', label: 'Other' }
 ];
 
-/** A Review Request still awaiting the administrator (open or in review). */
-function isOpenReviewRequest(d) {
-    return !!d && (d.status === 'open' || d.status === 'in_review');
-}
-
 /**
  * `disputes` is the dashboard's useDisputes() result: Review Requests only
  * (Refund Notices and Charge Notices are excluded by the hook). A household with
@@ -67,7 +63,7 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
 
     // Members with an open or in-review Review Request; a household is marked
     // when its primary or any linked member has one.
-    const reviewMemberIds = new Set((disputes || []).filter(isOpenReviewRequest).map(d => String(d.memberId)));
+    const reviewMemberIds = new Set((disputes || []).filter(isActionableReview).map(d => String(d.memberId)));
 
     const rows = mainMembers.map(member => {
         const data = summary[member.id];

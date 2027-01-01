@@ -8,11 +8,12 @@
  * (re-send / cancel / dismiss-with-reason, ADR 0003). Resolving never reopens a
  * closed year (ADR 0007) — it writes a resolution record forward on the notice.
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useBillingData } from './useBillingData.js';
+import { joinPeers, tellPeers } from './hookPeers.js';
 import { isRefundNotice, isActiveNotReceived } from '../../lib/refundNotice.js';
 
 /**
@@ -26,8 +27,20 @@ export function useRefundNotices() {
     const [error, setError] = useState(null);
 
     const canLoad = !!(user && activeYear);
+    const channel = canLoad ? `refunds:${user.uid}:${activeYear.id}` : null;
+    // Only the latest load applies: a slow read for a year since left is dropped.
+    const loadSeq = useRef(0);
+
+    const applyFromPeer = useCallback((message) => {
+        if (message.update) { setRefundNotices(message.update); return; }
+        if (message.items) setRefundNotices(message.items);
+        setError(message.error || null);
+    }, []);
+
+    useEffect(() => (channel ? joinPeers(channel, applyFromPeer) : undefined), [channel, applyFromPeer]);
 
     const load = useCallback(async () => {
+        const seq = ++loadSeq.current;
         if (!canLoad) {
             setRefundNotices([]);
             setLoading(false);
@@ -38,6 +51,7 @@ export function useRefundNotices() {
         try {
             const col = collection(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes');
             const snap = await getDocs(col);
+            if (seq !== loadSeq.current) return;
             const items = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }))
                 .filter(isRefundNotice);
@@ -47,12 +61,15 @@ export function useRefundNotices() {
                 return bTime - aTime;
             });
             setRefundNotices(items);
+            tellPeers(channel, { items }, applyFromPeer);
         } catch (err) {
             console.error('Failed to load refund notices:', err);
+            if (seq !== loadSeq.current) return;
             setError(err.message);
+            tellPeers(channel, { error: err.message }, applyFromPeer);
         }
         setLoading(false);
-    }, [canLoad, user?.uid, activeYear?.id]);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -66,10 +83,12 @@ export function useRefundNotices() {
         const docRef = doc(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes', noticeId);
         const resolutionRecord = { ...resolution, resolvedAt: serverTimestamp() };
         await setDoc(docRef, { resolution: resolutionRecord, updatedAt: serverTimestamp() }, { merge: true });
-        setRefundNotices(prev => prev.map(n =>
+        const update = prev => prev.map(n =>
             n.id === noticeId ? { ...n, resolution: resolutionRecord } : n
-        ));
-    }, [canLoad, user?.uid, activeYear?.id]);
+        );
+        setRefundNotices(update);
+        tellPeers(channel, { update }, applyFromPeer);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
 
     const activeNotReceivedCount = refundNotices.filter(isActiveNotReceived).length;
 

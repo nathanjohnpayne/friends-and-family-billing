@@ -83,6 +83,17 @@ describe('ToastContext', () => {
         expect(screen.queryByRole('alert')).toBeNull();
     });
 
+    it('treats any kind other than failure as success', () => {
+        function OddConsumer() {
+            const { showToast } = useToast();
+            return <button onClick={() => showToast('Done', { kind: 'success' })}>Go</button>;
+        }
+        render(<ToastProvider><OddConsumer /></ToastProvider>);
+        fireEvent.click(screen.getByText('Go'));
+        expect(screen.getByRole('status')).toHaveTextContent('Done');
+        expect(screen.getByRole('status')).not.toHaveClass('change-toast--failure');
+    });
+
     it('throws when used outside provider', () => {
         // Suppress React error boundary output
         const spy = vi.spyOn(console, 'error').mockImplementation(() => {});

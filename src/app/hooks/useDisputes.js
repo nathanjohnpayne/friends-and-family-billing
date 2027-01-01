@@ -3,12 +3,13 @@
  * Disputes live at users/{uid}/billingYears/{yearId}/disputes,
  * separate from the main billing state managed by BillingYearService.
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, deleteObject, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { db, storage } from '../../lib/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useBillingData } from './useBillingData.js';
+import { joinPeers, tellPeers } from './hookPeers.js';
 import { normalizeDisputeStatus } from '../../lib/validation.js';
 import { CHARGE_NOTICE_KIND } from '../../lib/chargeNotice.js';
 
@@ -23,8 +24,20 @@ export function useDisputes() {
     const [error, setError] = useState(null);
 
     const canLoad = !!(user && activeYear);
+    const channel = canLoad ? `reviews:${user.uid}:${activeYear.id}` : null;
+    // Only the latest load applies: a slow read for a year since left is dropped.
+    const loadSeq = useRef(0);
+
+    const applyFromPeer = useCallback((message) => {
+        if (message.update) { setDisputes(message.update); return; }
+        if (message.items) setDisputes(message.items);
+        setError(message.error || null);
+    }, []);
+
+    useEffect(() => (channel ? joinPeers(channel, applyFromPeer) : undefined), [channel, applyFromPeer]);
 
     const load = useCallback(async () => {
+        const seq = ++loadSeq.current;
         if (!canLoad) {
             setDisputes([]);
             setLoading(false);
@@ -35,6 +48,7 @@ export function useDisputes() {
         try {
             const col = collection(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes');
             const snap = await getDocs(col);
+            if (seq !== loadSeq.current) return;
             const items = snap.docs
                 // Refund Notices (#319) and Charge Notices (#320) ride the same disputes
                 // subcollection but are outbound Requests, not Review Requests — exclude
@@ -56,12 +70,15 @@ export function useDisputes() {
                 return bTime - aTime;
             });
             setDisputes(items);
+            tellPeers(channel, { items }, applyFromPeer);
         } catch (err) {
             console.error('Failed to load disputes:', err);
+            if (seq !== loadSeq.current) return;
             setError(err.message);
+            tellPeers(channel, { error: err.message }, applyFromPeer);
         }
         setLoading(false);
-    }, [canLoad, user?.uid, activeYear?.id]);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -70,10 +87,12 @@ export function useDisputes() {
         const docRef = doc(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes', disputeId);
         await setDoc(docRef, { ...fields, updatedAt: serverTimestamp() }, { merge: true });
         // Optimistic update
-        setDisputes(prev => prev.map(d =>
+        const update = prev => prev.map(d =>
             d.id === disputeId ? { ...d, ...fields } : d
-        ));
-    }, [canLoad, user?.uid, activeYear?.id]);
+        );
+        setDisputes(update);
+        tellPeers(channel, { update }, applyFromPeer);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
 
     const uploadEvidence = useCallback(async (disputeId, file) => {
         if (!canLoad) return;

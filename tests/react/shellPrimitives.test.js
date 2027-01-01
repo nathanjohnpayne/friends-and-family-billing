@@ -269,6 +269,17 @@ describe('inline alerts and toasts', () => {
     });
 });
 
+describe('toast wrapping (#526)', () => {
+    it('keeps a wrapped failure message inside its corners', () => {
+        expect(decls('.change-toast--failure')['border-radius']).toBe('22px');
+        expect(decls('.change-toast > span')['overflow-wrap']).toBe('anywhere');
+    });
+
+    it('never hides the update toast message, at any width', () => {
+        expect(shell).not.toMatch(/\.update-toast-(message|full)[^{}]*\{[^}]*display:\s*none/);
+    });
+});
+
 describe('payment-method switch (#575 F14)', () => {
     const track = '.payment-method-toggle input[type="checkbox"]';
     const STONE = resolveToken(tokens, '--color-stone');
@@ -348,10 +359,13 @@ describe('phone nav row (#575 F21 regression)', () => {
         expect(decls('.nav-brand-icon').flex).toBe('0 0 auto');
     });
 
-    it('tightens the nav pills at phone width so the row fits 390px', () => {
+    it('moves the links to the bottom tab bar at phone width, so the row fits 390px (#526)', () => {
         const block = shell.match(/@media \(max-width: 600px\) \{([\s\S]*?)\n\}/)[1];
-        expect(block).toMatch(/\.nav-links\s*\{\s*gap:\s*0;/);
-        expect(block).toMatch(/\.nav-link\s*\{\s*padding:\s*6px 7px;\s*font-size:\s*13px;/);
+        expect(block).toMatch(/\.nav-links\s*\{\s*display:\s*none;/);
+        expect(block).toMatch(/\.tab-bar\s*\{\s*display:\s*flex;/);
+        expect(block).toMatch(/\.app-shell\s*\{\s*padding-bottom:\s*var\(--tab-bar-height\);/);
+        expect(block).toMatch(/\.change-toast,\s*body:has\(\.tab-bar\) \.update-toast\s*\{\s*bottom:\s*calc\(var\(--tab-bar-height\)/);
+        expect(block).toMatch(/--safe-bottom:\s*env\(safe-area-inset-bottom/);
     });
 });
 

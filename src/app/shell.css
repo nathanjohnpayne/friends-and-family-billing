@@ -132,6 +132,64 @@ img, svg { display: block; max-width: 100%; }
     flex: 1;
 }
 
+/* The year pill and the user menu, held at the right end of the bar. It shares
+   the user menu's right to shrink (see below). */
+.nav-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+    min-width: 0;
+}
+
+/* Wireframe .yearpill. The status is written beside the dot, so the dot's
+   colour is never the only cue. */
+.year-pill {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 4px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-pill);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.year-pill-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-ember);
+    color: var(--color-ink); /* the shell's rule for any Ember fill; the dot holds no text */
+}
+
+.year-pill--settling .year-pill-dot { background: var(--color-status-partial-fg); }
+.year-pill--closed .year-pill-dot { background: var(--color-status-settled-fg); }
+.year-pill--archived .year-pill-dot { background: var(--color-icon); }
+
+.year-pill-year {
+    max-width: 12ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.nav-menu-icon,
+.tab-bar {
+    display: none;
+}
+
 .nav-link {
     padding: 6px 10px;
     border-radius: var(--radius-pill);
@@ -155,7 +213,6 @@ img, svg { display: block; max-width: 100%; }
    the trigger and on the name lets the name ellipsize instead. */
 .nav-user-menu {
     position: relative;
-    margin-left: auto;
     min-width: 0;
 }
 
@@ -252,6 +309,8 @@ img, svg { display: block; max-width: 100%; }
     border-radius: var(--radius-pill);
     width: max-content;
     max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
 }
 
 .manage-tab {
@@ -273,6 +332,20 @@ img, svg { display: block; max-width: 100%; }
     background: var(--color-surface);
     color: var(--color-text);
     box-shadow: var(--shadow-segment);
+}
+
+/* Wireframe .subtabs .cnt. */
+.manage-tab-count {
+    display: inline-block;
+    min-width: 16px;
+    margin-left: 1px;
+    padding: 0 5px;
+    border-radius: var(--radius-pill);
+    background: var(--color-text);
+    color: var(--color-text-inverse);
+    font-size: 10px;
+    line-height: 16px;
+    text-align: center;
 }
 
 /* ── Dashboard Status ────────────────────────────────────── */
@@ -1205,6 +1278,14 @@ img, svg { display: block; max-width: 100%; }
 
 .change-toast--failure {
     background: var(--color-status-outstanding-fg);
+    /* Failure text runs long: a fixed radius reads as a pill on one line and
+       keeps a wrapped message inside the corners. */
+    border-radius: 22px;
+}
+
+.change-toast > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .toast-dismiss,
@@ -4349,17 +4430,123 @@ img, svg { display: block; max-width: 100%; }
         display: inline;
     }
 
-    /* The links still share the top bar at phone width (until #526 moves
-       them to a bottom tab bar), so they tighten to keep the row inside
-       390px: the wireframe's phone .nav a size (13px) with 7px side
-       padding and no gap between pills. */
+    /* Dashboard, Manage and Settings move to the bottom tab bar; the top bar
+       keeps the mark, the year pill and a menu button. */
     .nav-links {
-        gap: 0;
+        display: none;
     }
 
-    .nav-link {
-        padding: 6px 7px;
-        font-size: 13px;
+    /* The pill sits midway between the mark and the menu button (wireframe). */
+    .nav-right {
+        flex: 1;
+    }
+
+    .year-pill,
+    .nav-user-menu {
+        margin-left: auto;
+    }
+
+    .nav-user-trigger {
+        justify-content: center;
+        min-width: 40px;
+        min-height: 40px;
+        border-color: transparent;
+    }
+
+    .nav-menu-icon {
+        display: block;
+        width: 21px;
+        height: 21px;
+    }
+
+    .nav-user-icon,
+    .nav-user-chevron {
+        display: none;
+    }
+
+    /* The tab bar's height includes the home-indicator inset; the shell pads
+       by it, and so do focus scrolling and the toasts. */
+    :root {
+        --safe-bottom: env(safe-area-inset-bottom, 0px);
+        --tab-bar-height: calc(56px + var(--safe-bottom));
+    }
+
+    .tab-bar {
+        display: flex;
+        justify-content: space-around;
+        align-items: stretch;
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        /* Under the sticky header (100) and any dropdown menu (100), over the
+           Manage strip (90). Dialogs (9999) and toasts cover it. */
+        z-index: 95;
+        height: var(--tab-bar-height);
+        padding: 0 6px var(--safe-bottom);
+        background: var(--color-surface);
+        border-top: 1px solid var(--color-border);
+    }
+
+    .tab-bar-link {
+        display: flex;
+        flex: 1 1 0;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        color: var(--color-text-secondary);
+        font-size: 10.5px;
+        font-weight: 500;
+        text-decoration: none;
+    }
+
+    .tab-bar-link svg {
+        width: 19px;
+        height: 19px;
+    }
+
+    .tab-bar-link.active {
+        color: var(--color-text);
+        font-weight: 600;
+    }
+
+    .tab-bar-link.active svg {
+        color: var(--color-accent-text);
+        stroke-width: 2.4;
+    }
+
+    .app-shell {
+        padding-bottom: var(--tab-bar-height);
+    }
+
+    html:has(.tab-bar) {
+        scroll-padding-bottom: calc(var(--tab-bar-height) + var(--space-2, 8px));
+    }
+
+    /* Toasts sit above the tab bar, edge to edge, and wrap (wireframe phone
+       .toast). Signed-out pages have no tab bar and keep the lower position. */
+    body:has(.tab-bar) .change-toast,
+    body:has(.tab-bar) .update-toast {
+        bottom: calc(var(--tab-bar-height) + 12px);
+        left: 12px;
+        right: 12px;
+        width: auto;
+        max-width: none;
+        border-radius: 22px;
+    }
+
+    body:has(.tab-bar) .change-toast > span {
+        flex: 1;
+    }
+
+    body:has(.tab-bar) .change-toast {
+        transform: translateY(20px);
+    }
+
+    body:has(.tab-bar) .change-toast.visible,
+    body:has(.tab-bar) .update-toast {
+        transform: none;
     }
 
     .login-brand {
@@ -4392,6 +4579,35 @@ img, svg { display: block; max-width: 100%; }
         border-color: var(--color-ink);
         box-shadow: none;
     }
+
+    /* The selected chip is Ink, so its count inverts. */
+    .manage-tab.active .manage-tab-count {
+        background: var(--color-surface);
+        color: var(--color-text);
+    }
+}
+
+/* Just above phone width the full wordmark, the links and the year pill do not
+   fit in one row, so the wordmark shortens here too. */
+@media (min-width: 601px) and (max-width: 700px) {
+    .nav-brand-long {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .nav-brand-short {
+        display: inline;
+    }
+}
+
+/* Between phone and desktop the user menu drops the name (wireframe, 900px). */
+@media (max-width: 900px) {
+    .nav-user-name { display: none; }
 }
 
 /* Phone dialogs are bottom sheets (RD-14; wireframe phone .modal / .dlg /
@@ -4475,8 +4691,6 @@ img, svg { display: block; max-width: 100%; }
 @media (max-width: 640px) {
     .share-header h1 { font-size: 24px; }
     .share-lead-title { font-size: 20px; }
-
-    .nav-user-name { display: none; }
 
     .tab-header h3,
     .invoicing-title,
@@ -4648,14 +4862,6 @@ img, svg { display: block; max-width: 100%; }
         font-size: 0.85rem;
         gap: var(--space-2, 8px);
     }
-
-    .update-toast-full {
-        display: none;
-    }
-
-    .update-toast-short {
-        display: inline;
-    }
 }
 
 /* ── Update Toast ─────────────────────────────────────── */
@@ -4700,10 +4906,6 @@ img, svg { display: block; max-width: 100%; }
 .update-toast-dismiss {
     min-width: 32px;
     min-height: 32px;
-}
-
-.update-toast-short {
-    display: none;
 }
 
 /* ── Reload required (#614, RD-34) ─────────────────────── */
