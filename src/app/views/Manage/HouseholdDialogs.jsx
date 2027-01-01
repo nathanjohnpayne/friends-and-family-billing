@@ -25,7 +25,8 @@ function withShareNote(message, ...results) {
 /**
  * Runs one save at a time. `list` is the member list to draw: while a save is
  * pending it stays as it was, because the service applies the edit before the
- * write is confirmed. A failure after the dialog has gone (the administrator left
+ * write is confirmed. The fields do not change either while it is pending, since the
+ * save would not include it. A failure after the dialog has gone (the administrator left
  * the page) is shown as a toast, so it is never lost.
  */
 function useSave(familyMembers) {
@@ -88,18 +89,18 @@ function SaveDialog({ title, saveLabel, canSave = true, pending, error, onSave, 
 }
 
 /** One member in the Edit household list; `radio` is the contact choice, when offered. */
-function MemberOption({ member, checked, locked, describedBy, individual, onToggle, radio }) {
+function MemberOption({ member, checked, locked, pending, describedBy, individual, onToggle, radio }) {
     return (
         <div className="household-option">
             <label className="household-option-who">
-                <input type="checkbox" checked={checked} disabled={locked} aria-describedby={describedBy} onChange={onToggle} />
+                <input type="checkbox" checked={checked} disabled={locked} aria-disabled={pending} aria-describedby={describedBy} onChange={onToggle} />
                 <span className="settlement-avatar" aria-hidden="true"><MemberAvatar member={member} /></span>
                 <span>{member.name}</span>
                 {individual && <span className="household-option-note">individual</span>}
             </label>
             {radio && (
                 <label className="household-option-contact">
-                    <input type="radio" aria-label={'Contact: ' + member.name} {...radio} />
+                    <input type="radio" aria-label={'Contact: ' + member.name} aria-disabled={pending} {...radio} />
                     Contact
                 </label>
             )}
@@ -137,6 +138,7 @@ export function EditHouseholdDialog({ memberId, creating = false, familyMembers,
     const shownAs = finalName || fallbackName ? (finalName || fallbackName) + ' household' : joinFirstNames(checked);
 
     function toggle(member) {
+        if (pending) return;
         const flip = list => list.includes(member.id) ? list.filter(id => id !== member.id) : [...list, member.id];
         if (household.members.includes(member)) setRemoved(flip);
         else setAdded(flip);
@@ -148,13 +150,14 @@ export function EditHouseholdDialog({ memberId, creating = false, familyMembers,
         // A member who is only now being added can't be made the contact of an existing
         // household in the same save: the service reads the household from its contact.
         const radio = (!individual || (creating && on))
-            ? { name: ids.contact, checked: isContact, disabled: !on, onChange: () => setChosenContactId(member.id) }
+            ? { name: ids.contact, checked: isContact, disabled: !on, onChange: () => { if (!pending) setChosenContactId(member.id); } }
             : null;
         return (
             <MemberOption
                 key={member.id}
                 member={member}
                 checked={on}
+                pending={pending}
                 locked={isContact || (creating && member.id === memberId)}
                 describedBy={isContact ? ids.rule : undefined}
                 individual={individual}
@@ -206,6 +209,7 @@ export function EditHouseholdDialog({ memberId, creating = false, familyMembers,
                     type="text"
                     value={typedName ?? (storedName || fallbackName)}
                     onChange={e => setTypedName(e.target.value)}
+                    readOnly={pending}
                     aria-describedby={ids.nameHint}
                 />
                 <p className="household-hint" id={ids.nameHint}>
@@ -274,6 +278,8 @@ export function MoveMemberDialog({ memberId, moving, familyMembers, service, onC
     const target = options.find(g => g.contactId === choice);
     const leftBehind = own.members.length === 2 ? own.members.find(m => m.id !== memberId) : null;
 
+    const choose = value => { if (!pending) setChoice(value); };
+
     const save = () => run(async () => {
         if (choice === NEW_HOUSEHOLD) { onCreate(); return; }
         if (!target) throw new Error('Choose a household.');
@@ -321,14 +327,14 @@ export function MoveMemberDialog({ memberId, moving, familyMembers, service, onC
                 {options.length === 0 && !canCreate && <p className="household-hint">There is no other household to choose.</p>}
                 {options.map(g => (
                     <label key={g.contactId} className="household-option household-option-who">
-                        <input type="radio" name={name} checked={choice === g.contactId} onChange={() => setChoice(g.contactId)} />
+                        <input type="radio" name={name} checked={choice === g.contactId} aria-disabled={pending} onChange={() => choose(g.contactId)} />
                         <span>{g.title}</span>
                         <span className="household-option-note">{g.members.length > 1 ? joinFirstNames(g.members) : 'individual'}</span>
                     </label>
                 ))}
                 {canCreate && (
                     <label className="household-option household-option-who">
-                        <input type="radio" name={name} checked={choice === NEW_HOUSEHOLD} onChange={() => setChoice(NEW_HOUSEHOLD)} />
+                        <input type="radio" name={name} checked={choice === NEW_HOUSEHOLD} aria-disabled={pending} onChange={() => choose(NEW_HOUSEHOLD)} />
                         <span>A new household</span>
                         <span className="household-option-note">with other individuals</span>
                     </label>

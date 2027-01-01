@@ -7,13 +7,14 @@ import { getInitials, getGravatarUrl } from '../../lib/formatting.js';
 
 /** Avatar with Gravatar fallback: manual upload → Gravatar → initials. */
 export function MemberAvatar({ member }) {
-    const [gravatarFailed, setGravatarFailed] = useState(false);
+    // The URL that failed, not a flag: a changed email gets its own try.
+    const [failedUrl, setFailedUrl] = useState(null);
     if (member.avatar) {
         return <img src={member.avatar} alt={member.name} className="settlement-avatar-img" />;
     }
     const gravatarUrl = getGravatarUrl(member.email);
-    if (gravatarUrl && !gravatarFailed) {
-        return <img src={gravatarUrl} alt={member.name} className="settlement-avatar-img" onError={() => setGravatarFailed(true)} />;
+    if (gravatarUrl && gravatarUrl !== failedUrl) {
+        return <img src={gravatarUrl} alt={member.name} className="settlement-avatar-img" onError={() => setFailedUrl(gravatarUrl)} />;
     }
     return <span className="settlement-avatar-initials">{getInitials(member.name)}</span>;
 }

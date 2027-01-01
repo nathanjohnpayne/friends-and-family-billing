@@ -1,26 +1,24 @@
 /**
- * The Members tab over the real BillingYearService (#531): what each household
+ * The Members tab over the real useBillingData and BillingYearService (#531): what each household
  * action leaves in the service's state, and what the screen says when a save fails.
  * Only the year write and the share rebuild are stubbed.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useSyncExternalStore } from 'react';
-import { render, screen, waitFor, within, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('@/lib/firebase.js', () => ({ db: {}, storage: {}, auth: {} }));
 vi.mock('firebase/firestore', () => ({}));
 vi.mock('firebase/storage', () => ({}));
-
-let service;
-vi.mock('@/app/hooks/useBillingData.js', () => ({
-    useBillingData: () => {
-        const state = useSyncExternalStore(fn => service.subscribe(fn), () => service.getState());
-        return { ...state, service };
-    }
+vi.mock('firebase/auth', () => ({
+    onAuthStateChanged: (_auth, cb) => { cb({ uid: 'test-uid', email: 'test@test.com' }); return () => {}; },
+    signOut: vi.fn()
 }));
 
+// The hook's own instance. Injected state puts it in the mode that never loads or writes.
+import { billingYearService as service } from '@/app/hooks/useBillingData.js';
 import { BillingYearService } from '@/lib/BillingYearService.js';
+import { AuthProvider } from '@/app/contexts/AuthContext.jsx';
 import { ToastProvider } from '@/app/contexts/ToastContext.jsx';
 import MembersTab from '@/app/views/Manage/MembersTab.jsx';
 
@@ -35,7 +33,9 @@ const MEMBERS = [
 ];
 
 function renderTab({ status = 'open', ...state } = {}) {
-    service = new BillingYearService();
+    // The hook's service is shared by every test: start each from a fresh one's fields,
+    // so a save left pending by a failed test can't hold up the next.
+    Object.assign(service, new BillingYearService());
     service._injectTestState({
         familyMembers: MEMBERS, bills: [], payments: [], billingEvents: [], settings: {},
         creditAdjustments: [], owedAdjustments: [],
@@ -44,7 +44,7 @@ function renderTab({ status = 'open', ...state } = {}) {
     vi.spyOn(service, 'saveHousehold');
     vi.spyOn(service, 'updateMember');
     vi.spyOn(service, 'removeMember');
-    return render(<ToastProvider><MembersTab /></ToastProvider>);
+    return render(<AuthProvider><ToastProvider><MembersTab /></ToastProvider></AuthProvider>);
 }
 
 /** Make the nth household write (1-based) fail. */
@@ -67,6 +67,7 @@ const save = user => user.click(button('Save household'));
 
 let user;
 beforeEach(() => { user = userEvent.setup(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe('grouping', () => {
     it('shows one card per household and per individual, every member once', () => {
@@ -328,6 +329,30 @@ describe('Edit household dialog', () => {
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
+    it('takes no further changes while a save is pending, and takes them again if it fails', async () => {
+        renderTab();
+        let fail;
+        vi.spyOn(service, '_saveConfirmed').mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+        await editHousehold(user, 'Okafor household');
+        const name = screen.getByRole('textbox', { name: 'Household name' });
+        await user.type(name, 's');
+        await save(user);
+        const change = async () => {
+            await user.type(name, '!');
+            await user.click(screen.getByRole('checkbox', { name: 'Zara Okafor' }));
+            await user.click(screen.getByRole('checkbox', { name: /Sam Whitfield/ }));
+            await user.click(screen.getByRole('radio', { name: 'Contact: Tobi Okafor' }));
+        };
+        const shown = () => [name.value, ...['Zara Okafor', /Sam Whitfield/].map(x => screen.getByRole('checkbox', { name: x }).checked),
+            screen.getByRole('radio', { name: 'Contact: Tobi Okafor' }).checked];
+        await change();
+        expect(shown()).toEqual(['Okafors', true, false, false]);
+        await act(async () => fail(new Error('network down')));
+        await screen.findByRole('alert');
+        await change();
+        expect(shown()).toEqual(['Okafors!', false, true, true]);
+    });
+
     it('says when share links refresh later', async () => {
         renderTab();
         vi.spyOn(service, '_rebuildShareDocs').mockResolvedValue(null);
@@ -341,12 +366,12 @@ describe('Edit household dialog', () => {
         renderTab();
         let fail;
         vi.spyOn(service, '_saveConfirmed').mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
-        const { rerender } = render(<ToastProvider key="page"><MembersTab /></ToastProvider>);
+        const { rerender } = render(<AuthProvider><ToastProvider key="page"><MembersTab /></ToastProvider></AuthProvider>);
         const page = within(document.body.children[1]);
         await user.click(page.getByRole('button', { name: 'Edit household: Okafor household' }));
         await user.click(screen.getByRole('checkbox', { name: 'Zara Okafor' }));
         await save(user);
-        rerender(<ToastProvider key="page"><p>Elsewhere</p></ToastProvider>);
+        rerender(<AuthProvider><ToastProvider key="page"><p>Elsewhere</p></ToastProvider></AuthProvider>);
         await act(async () => fail(new Error('network down')));
         expect(await screen.findByRole('alert')).toHaveTextContent('The household change could not be saved: network down');
     });
@@ -431,6 +456,19 @@ describe('moving a member', () => {
         }));
         await act(async () => release());
         await waitFor(() => expect(stored(ADA).linkedMembers).toEqual([TOBI, MAJA]));
+    });
+
+    it('keeps the chosen household while the move is pending', async () => {
+        renderTab();
+        let release;
+        vi.spyOn(service, '_saveConfirmed').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+        await openMove();
+        await user.click(screen.getByRole('radio', { name: /Okafor household/ }));
+        await user.click(button('Move member'));
+        await user.click(screen.getByRole('radio', { name: /Rosa Delgado/ }));
+        expect(screen.getByRole('radio', { name: /Okafor household/ })).toBeChecked();
+        await act(async () => release());
+        await waitFor(() => expect(stored(ADA).linkedMembers).toEqual([TOBI, ZARA, MAJA]));
     });
 
     it('does not join a household of another year', async () => {
@@ -526,5 +564,17 @@ describe('read-only years', () => {
         renderTab({ status });
         expect(names(card('Okafor household'))).toHaveLength(3);
         expect(screen.queryAllByRole('button')).toEqual([]);
+    });
+});
+
+describe('avatars', () => {
+    it('tries the photo of a changed email after the old one failed', async () => {
+        renderTab({ familyMembers: [m(ROSA, 'Rosa Delgado', [], { email: 'old@example.com' })] });
+        const photos = () => [...card('Rosa Delgado').querySelectorAll('img')];
+        expect(photos()).toHaveLength(2);
+        photos().forEach(img => fireEvent.error(img));
+        expect(photos()).toHaveLength(0);
+        act(() => service.updateMember(ROSA, { email: 'new@example.com' }));
+        expect(photos()).toHaveLength(2);
     });
 });

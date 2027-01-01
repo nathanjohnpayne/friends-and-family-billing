@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 const mockService = {
     addMember: vi.fn(),
@@ -42,7 +43,9 @@ function renderTab(overrides = {}) {
 }
 
 describe('MembersTab', () => {
+    let user;
     beforeEach(() => {
+        user = userEvent.setup();
         vi.clearAllMocks();
         useBillingData.mockReturnValue(mockState);
     });
@@ -79,34 +82,34 @@ describe('MembersTab', () => {
 
     it('lets a household member become the household contact', async () => {
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
-        fireEvent.click(screen.getByRole('radio', { name: 'Contact: Bob' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Save household' }));
+        await user.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
+        await user.click(screen.getByRole('radio', { name: 'Contact: Bob' }));
+        await user.click(screen.getByRole('button', { name: 'Save household' }));
         expect(mockService.saveHousehold).toHaveBeenCalledWith({ contactId: 2, memberIds: [1, 2] });
         await waitFor(() => expect(screen.getByText('Bob is now the household contact')).toBeInTheDocument());
     });
 
-    it('offers the contact choice only to members of a household', () => {
+    it('offers the contact choice only to members of a household', async () => {
         renderTab({
             familyMembers: [
                 ...mockState.familyMembers,
                 { id: 3, name: 'Carol', email: '', phone: '', avatar: '', linkedMembers: [], paymentReceived: 0 }
             ]
         });
-        fireEvent.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
+        await user.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
         expect(screen.getAllByRole('radio')).toHaveLength(2);
-        fireEvent.click(screen.getByRole('checkbox', { name: /Carol/ }));
+        await user.click(screen.getByRole('checkbox', { name: /Carol/ }));
         expect(screen.queryByRole('radio', { name: 'Contact: Carol' })).toBeNull();
     });
 
-    it('shows the service error when a removal is refused', () => {
+    it('shows the service error when a removal is refused', async () => {
         mockService.removeMember.mockImplementationOnce(() => {
             throw new Error('A household change is still being saved. Try again in a moment.');
         });
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Actions for Bob' }));
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+        await user.click(screen.getByRole('button', { name: 'Actions for Bob' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
+        await user.click(screen.getByRole('button', { name: 'Remove' }));
         expect(screen.getByText(/A household change is still being saved/)).toBeInTheDocument();
     });
 
@@ -126,44 +129,44 @@ describe('MembersTab', () => {
         expect(screen.queryByRole('button', { name: 'Add member' })).toBeNull();
     });
 
-    it('opens composer on Add member click', () => {
+    it('opens composer on Add member click', async () => {
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+        await user.click(screen.getByRole('button', { name: 'Add member' }));
         expect(screen.getByPlaceholderText('Name *')).toBeInTheDocument();
         expect(screen.getByPlaceholderText('Email')).toBeInTheDocument();
     });
 
-    it('calls service.addMember on form submit', () => {
+    it('calls service.addMember on form submit', async () => {
         mockService.addMember.mockReturnValue({ id: 99, name: 'Carol' });
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
-        fireEvent.change(screen.getByPlaceholderText('Name *'), { target: { value: 'Carol' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+        await user.click(screen.getByRole('button', { name: 'Add member' }));
+        await user.type(screen.getByPlaceholderText('Name *'), 'Carol');
+        await user.click(screen.getByRole('button', { name: 'Add member' }));
         expect(mockService.addMember).toHaveBeenCalledWith({ name: 'Carol', email: '', phone: '' });
     });
 
-    it('shows error when addMember throws', () => {
+    it('shows error when addMember throws', async () => {
         mockService.addMember.mockImplementation(() => { throw new Error('already exists'); });
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
-        fireEvent.change(screen.getByPlaceholderText('Name *'), { target: { value: 'Alice' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+        await user.click(screen.getByRole('button', { name: 'Add member' }));
+        await user.type(screen.getByPlaceholderText('Name *'), 'Alice');
+        await user.click(screen.getByRole('button', { name: 'Add member' }));
         expect(screen.getByText('already exists')).toBeInTheDocument();
     });
 
-    it('shows the remove confirmation with the member\u2019s name', () => {
+    it('shows the remove confirmation with the member\u2019s name', async () => {
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Actions for Bob' }));
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
+        await user.click(screen.getByRole('button', { name: 'Actions for Bob' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
         expect(screen.getByRole('dialog', { name: 'Remove member' }))
             .toHaveTextContent('Remove Bob? They will be removed from every bill and from the Alice & Bob household.');
     });
 
-    it('calls service.removeMember on confirm', () => {
+    it('calls service.removeMember on confirm', async () => {
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Actions for Bob' }));
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+        await user.click(screen.getByRole('button', { name: 'Actions for Bob' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Remove member\u2026' }));
+        await user.click(screen.getByRole('button', { name: 'Remove' }));
         expect(mockService.removeMember).toHaveBeenCalledWith(2);
     });
 
@@ -189,18 +192,18 @@ describe('MembersTab', () => {
         expect(screen.queryByRole('button', { name: /^Edit household/ })).toBeNull();
     });
 
-    it('opens the Edit household dialog', () => {
+    it('opens the Edit household dialog', async () => {
         renderTab();
-        fireEvent.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
+        await user.click(screen.getByRole('button', { name: 'Edit household: Alice & Bob' }));
         expect(screen.getByRole('dialog', { name: 'Edit household' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Save household' })).toBeInTheDocument();
     });
 
     it('creates a household through service.saveHousehold, never updateMember', async () => {
         renderTab({ familyMembers: individuals('Alice', 'Bob', 'Carol') });
-        fireEvent.click(screen.getByRole('button', { name: 'Add to a household: Alice' }));
-        fireEvent.click(screen.getByRole('checkbox', { name: /Bob/ }));
-        fireEvent.click(screen.getByRole('button', { name: 'Save household' }));
+        await user.click(screen.getByRole('button', { name: 'Add to a household: Alice' }));
+        await user.click(screen.getByRole('checkbox', { name: /Bob/ }));
+        await user.click(screen.getByRole('button', { name: 'Save household' }));
         expect(mockService.saveHousehold).toHaveBeenCalledWith({ contactId: 1, memberIds: [1, 2] });
         expect(mockService.updateMember).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.getByText('Household created')).toBeInTheDocument());
