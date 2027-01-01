@@ -61,7 +61,7 @@ function renderManage(tab = 'members') {
 describe('ManageView', () => {
     it('renders all four tab links', () => {
         renderManage();
-        expect(screen.getByText('Members')).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /^Members/ })).toBeInTheDocument();
         expect(screen.getByText('Bills')).toBeInTheDocument();
         expect(screen.getByText('Invoicing')).toBeInTheDocument();
         expect(screen.getByText('Review Requests')).toBeInTheDocument();
@@ -69,7 +69,8 @@ describe('ManageView', () => {
 
     it('renders MembersTab content when on members route', () => {
         renderManage('members');
-        expect(screen.getByText(/Members \(1\)/)).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Members' })).toBeInTheDocument();
+        expect(screen.getByText(/^1 member in 1 household/)).toBeInTheDocument();
     });
 
     it('renders BillsTab content when on bills route', () => {

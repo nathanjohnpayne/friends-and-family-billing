@@ -1091,6 +1091,8 @@ img, svg { display: block; max-width: 100%; }
     white-space: nowrap;
 }
 
+.action-menu-item svg { flex: 0 0 auto; }
+
 .action-menu-item:hover {
     background: var(--color-surface-alt);
 }
@@ -1516,7 +1518,7 @@ img, svg { display: block; max-width: 100%; }
     color: var(--color-text-inverse);
 }
 
-/* ── Member Card ─────────────────────────────────────────── */
+/* ── Members tab: household cards (#531) ─────────────────────────────────────────── */
 .member-list, .bill-list {
     display: flex;
     flex-direction: column;
@@ -1524,61 +1526,148 @@ img, svg { display: block; max-width: 100%; }
 }
 
 .member-card {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-3, 16px);
     background: var(--color-surface);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-card, 12px);
-    padding: var(--space-3, 16px);
+    padding: 14px var(--space-3, 16px) 4px;
 }
 
-.member-card--child {
-    border-left: 3px solid var(--color-primary-light);
+/* Title row: the household's (or individual's) name and its one action beside it. */
+.member-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-bottom: 4px;
 }
 
-.member-avatar {
-    width: 42px;
-    height: 42px;
-    border-radius: 50%;
-    overflow: hidden;
-    flex-shrink: 0;
-    background: var(--color-primary-light);
+.member-card-head .settlement-card-title { margin: 0; overflow-wrap: anywhere; }
+
+/* Members: equal rows, no indentation (wireframe .prow). */
+.member-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.member-row {
     display: flex;
     align-items: center;
-    justify-content: center;
+    gap: 10px;
+    padding: 10px 0;
 }
 
-.member-avatar-img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-}
-
-.member-avatar-initials {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--color-primary);
-}
+.member-row + .member-row { border-top: 1px solid var(--color-border-light); }
 
 .member-info {
     flex: 1;
     min-width: 0;
+    font-size: 0.875rem;
 }
 
-.member-name {
-    font-weight: 600;
-    font-size: 0.9rem;
-    margin-bottom: 2px;
+.member-contact-line {
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
 }
 
-.member-email, .member-phone {
+.member-row-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 6px;
+}
+
+/* Wireframe .ico-btn.ghost: no outline until hovered, focused or open. */
+.member-row-actions .icon-btn:not(:hover, :focus-visible),
+.member-row-actions .action-menu-trigger:not(:hover, :focus-visible, [aria-expanded="true"]) {
+    background: transparent;
+    border-color: transparent;
+}
+
+.members-header { align-items: flex-end; gap: var(--space-2, 8px) var(--space-3, 16px); }
+
+/* Focused by script only, when the row that had focus is gone. */
+.members-header h3:focus { outline: none; }
+
+.members-hint {
+    margin: 4px 0 0;
     font-size: 0.8rem;
     color: var(--color-text-secondary);
 }
 
-.member-actions-col {
-    flex-shrink: 0;
+.members-explainer {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 12px;
+}
+
+.members-explainer svg { flex: 0 0 auto; margin-top: 2px; }
+
+/* The open composer is the one thing being worked on (wireframe .composer). */
+.member-composer {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+/* Name, email and phone, in the composer and in a row's inline edit. */
+.member-fields {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.member-fields .composer-input { width: 100%; min-width: 0; }
+
+.member-field { min-width: 0; }
+
+.member-field > span,
+.household-label {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--color-text-secondary);
+}
+
+.member-form-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.member-form-foot .members-hint { margin: 0; }
+
+.member-edit { flex: 1; min-width: 0; }
+.member-row:has(.member-edit) { align-items: flex-start; }
+.member-edit .member-form-foot { justify-content: flex-end; }
+
+@media (max-width: 900px) {
+    .member-composer .member-fields { grid-template-columns: 1fr 1fr; }
+}
+
+@media (max-width: 640px) {
+    .member-fields,
+    .member-composer .member-fields { grid-template-columns: 1fr; }
+
+    .members-header { flex-direction: column; align-items: flex-start; }
+
+    /* Touch targets (wireframe phone .btn / .ico-btn). */
+    .members-header .btn,
+    .member-card-head .btn,
+    .member-form-foot .btn { min-height: 44px; padding-left: 16px; padding-right: 16px; }
+
+    /* The card's action takes its own line under the name: ::after is the full-width
+       break between them. */
+    .member-card-head .settlement-card-info { flex: 1; }
+    .member-card-head .btn { order: 1; }
+    .member-card-head::after { content: ""; flex: 0 0 100%; order: 0; }
+
+    .member-row-actions .icon-btn,
+    .member-row-actions .action-menu-trigger { width: 44px; height: 44px; }
+    .member-row-actions { gap: 0; }
 }
 
 .editable {
@@ -1589,11 +1678,6 @@ img, svg { display: block; max-width: 100%; }
 
 .editable:hover {
     border-bottom-color: var(--color-primary);
-}
-
-.placeholder-text {
-    color: var(--color-text-faint);
-    font-style: italic;
 }
 
 .inline-edit-input {
@@ -1608,37 +1692,6 @@ img, svg { display: block; max-width: 100%; }
     box-shadow: 0 0 0 3px var(--color-focus-ring);
     width: 100%;
     max-width: 200px;
-}
-
-.linked-member-group {
-    margin-top: var(--space-1, 4px);
-    display: flex;
-    align-items: center;
-    gap: var(--space-1, 4px);
-    flex-wrap: wrap;
-}
-
-.linked-member-group-label {
-    font-size: 0.7rem;
-    font-weight: 600;
-    color: var(--color-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-}
-
-.linked-member-pill-list {
-    display: flex;
-    gap: var(--space-1, 4px);
-    flex-wrap: wrap;
-}
-
-.linked-member-pill {
-    font-size: 0.7rem;
-    padding: 1px 6px;
-    border-radius: 99px;
-    background: var(--color-primary-light);
-    color: var(--color-primary);
-    font-weight: 500;
 }
 
 /* ── Bill Card ───────────────────────────────────────────── */
@@ -2352,19 +2405,90 @@ img, svg { display: block; max-width: 100%; }
     margin-bottom: var(--space-3, 12px);
 }
 
-.link-manager-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2, 8px);
-    margin-bottom: var(--space-4, 16px);
-    max-height: 240px;
-    overflow-y: auto;
-}
-
 .link-manager-empty {
     font-size: 0.85rem;
     color: var(--color-text-tertiary);
     font-style: italic;
+}
+
+/* ── Household dialogs (#531) ──────────────────────────── */
+.household-hint {
+    margin: 0 0 var(--space-3, 12px);
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--color-text-secondary);
+}
+
+.household-field { margin-bottom: var(--space-3, 12px); }
+.household-field input { width: 100%; }
+.household-field .household-hint { margin: 4px 0 0; }
+
+.household-fieldset {
+    min-width: 0;
+    margin: 0 0 var(--space-3, 12px);
+    padding: 0;
+    border: 0;
+}
+
+.household-fieldset .household-hint { margin-bottom: 6px; }
+
+.household-fieldset--available {
+    padding-top: var(--space-3, 12px);
+    border-top: 1px solid var(--color-border);
+}
+
+/* A legend sits on its fieldset's border; floated, it sits inside like a label. */
+.household-fieldset--available > legend { float: left; width: 100%; }
+.household-fieldset--available > legend + * { clear: both; }
+
+.household-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    font-size: 0.875rem;
+}
+
+.household-option-who {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.household-option-who input,
+.household-option-contact input {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--color-ink);
+}
+
+.household-option .settlement-avatar { width: 26px; height: 26px; }
+
+.household-option-note {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+}
+
+.household-option-contact {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+}
+
+/* What saving will do, when it is more than the rows show. */
+.household-consequence { color: var(--color-text); }
+
+.btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+
+@media (max-width: 640px) {
+    .household-option { min-height: 44px; }
 }
 
 /* ── Payment Distribute Option ─────────────────────────── */

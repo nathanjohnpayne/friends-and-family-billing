@@ -46,6 +46,7 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 │   │   │   ├── NavBar.jsx         # Top navigation bar
 │   │   │   ├── PaymentHistoryDialog.jsx    # Payment timeline with reversal support
 │   │   │   ├── PaymentMethodsManager.jsx   # Payment methods CRUD (on Settings page)
+│   │   │   ├── MemberIdentity.jsx          # Member avatar and first-name helpers
 │   │   │   ├── SettlementBoard.jsx         # Household settlement cards with filters
 │   │   │   ├── ShareLinkDialog.jsx         # Share link generation and management
 │   │   │   ├── StatusBadge.jsx    # Status pill with glyph + label (Outstanding/Partial/Settled/Review request/Credit)
@@ -69,7 +70,9 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 │   │       │   └── DashboardView.jsx  # KPIs, settlement board, lifecycle bar
 │   │       ├── Manage/
 │   │       │   ├── ManageView.jsx     # Tab container (Members/Bills/Invoicing/Reviews)
-│   │       │   ├── MembersTab.jsx     # Full CRUD for family members
+│   │       │   ├── MembersTab.jsx     # Household cards; full CRUD for members
+│   │       │   ├── HouseholdDialogs.jsx # Edit household and Move member dialogs
+│   │       │   ├── householdGroups.js # Groups members into household cards
 │   │       │   ├── BillsTab.jsx       # Full CRUD for bills
 │   │       │   ├── InvoicingTab.jsx   # Invoice email template editor
 │   │       │   └── ReviewsTab.jsx     # Dispute management

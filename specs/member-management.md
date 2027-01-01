@@ -4,11 +4,13 @@ spec_id: member-management
 
 # Member Management
 
-Covers the members tab UI for adding, editing, linking, and removing family members, and the manage view's tab navigation.
+Covers the members tab UI for adding, editing, and removing members and grouping them into households, and the manage view's tab navigation.
 
 ## Test Coverage
 
 - `tests/react/views/MembersTab.test.jsx`
+- `tests/react/views/MembersTab.households.test.jsx`
+- `tests/e2e/members-households.spec.js`
 - `tests/react/views/ManageView.test.jsx`
 - `tests/react/lib/household.test.js`
 
@@ -16,18 +18,22 @@ Covers the members tab UI for adding, editing, linking, and removing family memb
 
 ### MembersTab View
 
-- Renders member count in the header (e.g., "Members (2)").
-- Renders member cards displaying names, email addresses, and phone numbers.
-- Shows the household name ("Lindqvist household", or "Household" when none can be derived) with a neutral "Household contact" tag and member pills on the household contact's card. No UI copy ranks one member over another (no parent, child, primary or linked-member wording).
-- Shows placeholder text ("Email not provided") for members without an email.
-- Shows "+ Add Member" button when the year is open; hides it when the year is closed or archived.
-- Add Member composer opens with Name (required), Email, and Phone inputs.
-- Calls `service.addMember` on form submit with name, email, and phone; shows error message when `addMember` throws (e.g., duplicate name).
-- Delete confirmation dialog shows the member name; calls `service.removeMember` on confirm. Removing a household contact is refused until a new contact is chosen, and the service's message is shown as a failure toast.
-- Shows empty state ("No family members yet") when no members exist.
-- Shows loading state ("Loading...") when data is loading.
-- Action menu for a household contact shows "Edit Household"; for an individual it shows "Link Household"; for any other household member it shows "Make household contact", which calls `service.changeHouseholdContact(memberId)` and confirms with a toast.
-- Edit Household dialog shows "Manage Household for [name]" with member checkboxes; calls `service.updateMember` with updated `linkedMembers` array on "Save Household".
+- The header reads "Members" with a count line ("9 members in 5 households · 2026", or "No members yet"). An individual counts as a household of one.
+- Every member appears exactly once, in one card per household or per individual. Members are equal rows in member-list order; the household contact carries a neutral "Contact" tag. An individual's card reads "Individual · settles alone".
+- No UI copy ranks one member over another: no parent, child, primary, linked-member or family-member wording in text, labels, toasts or errors (#552). The same holds for the Full invoice text, which names the "Household contact" and "Other members". Code identifiers and stored fields keep their names.
+- A household card has an "Edit household" button; an individual's card has "Add to a household".
+- Each row shows the member's email and phone, or "Email not provided" / "Phone not provided".
+- Each row has a pencil button named "Edit details for [name]". It opens name, email and phone inline, saves only the changed fields through `service.updateMember`, and shows a service error on the field. Clicking the text does not start an edit. Enter saves, Escape cancels, and focus returns to the pencil.
+- Each row has a menu named "Actions for [name]" with "Edit details", "Move to another household…" ("Add to a household…" for an individual) and "Remove member…" last. It works from the keyboard.
+- "Add member" opens a composer with Name (required), Email and Phone. Errors, including a duplicate name, appear inside it and the entries stay.
+- Edit household edits the name, the members and the household contact in one `service.saveHousehold` call. The contact cannot be removed until another contact is chosen. Individuals are available to add; members of other households are not listed. Saving with only the contact left ends the household, and the dialog says so first.
+- An individual added to an existing household cannot be made its contact in the same save.
+- Moving a member is two saves: leave the old household, then join the new one as it is at that moment. If the second fails, the dialog says the member is now an individual and how to finish; trying again repeats only the join. The join is not attempted if the billing year changed in between.
+- A household contact cannot be moved or removed until another contact is chosen. The menu says so, and choosing either action leads to Edit household.
+- While a save is pending the dialog cannot be submitted again or dismissed. If it fails, the dialog stays open with its entries and the service's message. If share links were not rebuilt, the toast adds "Share links will refresh within the hour."
+- The Remove confirmation says what is removed, whether the other member becomes an individual, and how many payments recorded for the year will be deleted; it calls `service.removeMember` on confirm.
+- Shows the empty state ("No members yet") when no members exist and a loading state ("Loading...") while data loads.
+- Closed and archived years show the households with no edit controls.
 
 ### Household contact and household name (#528, ADR 0011)
 

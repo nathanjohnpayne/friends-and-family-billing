@@ -13,13 +13,14 @@
  * frames draw it (#575).
  *
  * With `triggerText` the trigger is a labelled button instead (the board's
- * Send and Adjust menus, #555). Only that form also takes focus: the first item
- * is focused on open, the arrow keys move, choosing or Escape returns focus to
- * the trigger, and the menu opens upward when it would not fit below.
+ * Send and Adjust menus, #555). That form also takes focus: the first item is
+ * focused on open, the arrow keys move, choosing or Escape returns focus to the
+ * trigger, and the menu opens upward when it would not fit below. `keyboard` gives
+ * an icon trigger the same behavior without changing how it looks (#531).
  */
 import { createContext, useContext, useState, useEffect, useLayoutEffect, useRef } from 'react';
 
-/** What a labelled menu does as one of its items is chosen; null elsewhere. */
+/** What a managed menu (labelled or `keyboard`) does as one of its items is chosen; null elsewhere. */
 const ChooseContext = createContext(null);
 
 /** Minimum gap, in px, between an open menu and the viewport edge. */
@@ -102,18 +103,20 @@ function CaretIcon() {
 }
 
 /**
- * @param {{ label: string, trigger?: React.ReactNode, triggerText?: string, children: React.ReactNode }} props
+ * @param {{ label: string, trigger?: React.ReactNode, triggerText?: string, keyboard?: boolean, children: React.ReactNode }} props
  * label — accessible name for the menu
  * trigger — optional custom trigger (defaults to an ellipsis icon button)
  * triggerText — visible text of a labelled trigger; `label` should start with it
+ * keyboard — give an icon trigger the focus handling a labelled one has
  * children — menu item buttons rendered inside the dropdown
  */
-export default function ActionMenu({ label, trigger, triggerText, children }) {
+export default function ActionMenu({ label, trigger, triggerText, keyboard = false, children }) {
     const [open, setOpen] = useState(false);
     const [align, setAlign] = useState('end');
     const [side, setSide] = useState('below');
     const labelled = Boolean(triggerText);
-    // Which item takes focus when a labelled menu opens: 0, or -1 for the last.
+    const managed = labelled || keyboard;
+    // Which item takes focus when a managed menu opens: 0, or -1 for the last.
     const focusOnOpen = useRef(0);
     const containerRef = useRef(null);
     const triggerRef = useRef(null);
@@ -126,7 +129,7 @@ export default function ActionMenu({ label, trigger, triggerText, children }) {
         function measure() {
             if (!menuRef.current || !triggerRef.current) return;
             const { left, right, top, bottom } = triggerRef.current.getBoundingClientRect();
-            if (labelled) {
+            if (managed) {
                 const next = menuSide({
                     triggerTop: top,
                     triggerBottom: bottom,
@@ -145,10 +148,10 @@ export default function ActionMenu({ label, trigger, triggerText, children }) {
             }));
         }
         measure();
-        if (labelled) menuItems(menuRef.current).at(focusOnOpen.current)?.focus();
+        if (managed) menuItems(menuRef.current).at(focusOnOpen.current)?.focus();
         window.addEventListener('resize', measure);
         return () => window.removeEventListener('resize', measure);
-    }, [open, labelled]);
+    }, [open, managed]);
 
     // Close on outside click
     useEffect(() => {
@@ -168,11 +171,11 @@ export default function ActionMenu({ label, trigger, triggerText, children }) {
         function handleKey(e) {
             if (e.key !== 'Escape') return;
             setOpen(false);
-            if (labelled) triggerRef.current?.focus();
+            if (managed) triggerRef.current?.focus();
         }
         document.addEventListener('keydown', handleKey);
         return () => document.removeEventListener('keydown', handleKey);
-    }, [open, labelled]);
+    }, [open, managed]);
 
     function toggle(e) {
         e.stopPropagation();
@@ -205,20 +208,20 @@ export default function ActionMenu({ label, trigger, triggerText, children }) {
         setOpen(false);
     }
 
-    // Tabbing out closes a labelled menu. A null target (a press on something
+    // Tabbing out closes a managed menu. A null target (a press on something
     // that takes no focus) is left to the outside-click handler.
     function handleBlur(e) {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
     }
 
     return (
-        <div className="action-menu" ref={containerRef} onBlur={labelled ? handleBlur : undefined}>
+        <div className="action-menu" ref={containerRef} onBlur={managed ? handleBlur : undefined}>
             <button
                 ref={triggerRef}
                 type="button"
                 className={labelled ? 'btn btn-sm btn-secondary action-menu-button' : 'action-menu-trigger'}
                 onClick={toggle}
-                onKeyDown={labelled ? handleTriggerKey : undefined}
+                onKeyDown={managed ? handleTriggerKey : undefined}
                 aria-label={label}
                 aria-haspopup="menu"
                 aria-expanded={open}
@@ -230,12 +233,12 @@ export default function ActionMenu({ label, trigger, triggerText, children }) {
                     ref={menuRef}
                     className="action-menu-dropdown"
                     data-align={align}
-                    data-side={labelled ? side : undefined}
-                    onKeyDown={labelled ? handleMenuKey : undefined}
+                    data-side={managed ? side : undefined}
+                    onKeyDown={managed ? handleMenuKey : undefined}
                     role="menu"
                     aria-label={label}
                 >
-                    <ChooseContext.Provider value={labelled ? handleChoose : null}>
+                    <ChooseContext.Provider value={managed ? handleChoose : null}>
                         {children}
                     </ChooseContext.Provider>
                 </div>

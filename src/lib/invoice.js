@@ -822,10 +822,10 @@ function buildFullInvoiceText(ctx, shareUrl) {
     text += '======================================\n';
     text += 'ANNUAL BILLING SUMMARY - ' + currentYear + '\n';
     text += '======================================\n\n';
-    text += 'Primary: ' + member.name + '\n';
+    text += (linkedMembersData.length > 0 ? 'Household contact: ' : 'Member: ') + member.name + '\n';
 
     if (linkedMembersData.length > 0) {
-        text += 'Linked Members: ' + linkedMembersData.map(d => d.member.name).join(', ') + '\n';
+        text += 'Other members: ' + linkedMembersData.map(d => d.member.name).join(', ') + '\n';
     }
     text += 'Invoice Date: ' + new Date().toLocaleDateString() + '\n\n';
 

@@ -34,7 +34,7 @@ The terms below follow the domain glossary in [CONTEXT.md](CONTEXT.md).
 ### 👨‍👩‍👧‍👦 Members & Households
 
 - ✅ Add, edit and remove Members, with email addresses and phone numbers (E.164 format)
-- ✅ Households: attach Linked Members to a Primary Member ("Manage Household"); a member can belong to only one Household
+- ✅ Households: group members who settle together and choose a household contact ("Edit household"); a member can belong to only one Household
 - ✅ A Household settles as one unit, with an optional proportional split of a payment across its members
 - ✅ Initials avatars, with a Gravatar lookup from the member's email on the settlement board
 
@@ -121,7 +121,7 @@ The terms below follow the domain glossary in [CONTEXT.md](CONTEXT.md).
 
 1. Visit [https://friends-and-family-billing.web.app](https://friends-and-family-billing.web.app)
 2. Create an account (then verify your email) or sign in with Google
-3. Add Members under Manage → Members, and link Households where people settle together
+3. Add Members under Manage → Members, and add people who settle together to a household
 4. Add bills under Manage → Bills and select the members who share each one
 5. Start Settlement on the Dashboard, then send invoices by email or text, or share a link
 6. Record payments as they arrive, and close the year once every Household is settled
@@ -618,7 +618,7 @@ The app runs on Firebase Hosting, Cloud Firestore, Firebase Storage (Review Requ
 
 - ✅ Bill and member management
 - ✅ Avatar and logo uploads
-- ✅ Household linking (Primary and Linked Members)
+- ✅ Households (members who settle together, with a household contact)
 - ✅ Email invoicing
 - ✅ Payment tracking
 - ✅ Annual summaries

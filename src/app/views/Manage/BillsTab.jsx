@@ -227,7 +227,7 @@ export default function BillsTab() {
             {bills.length === 0 ? (
                 <EmptyState
                     title="No bills yet"
-                    message="Add bills and assign family members to split costs."
+                    message="Add bills and assign members to split costs."
                 />
             ) : (
                 <div className="bill-list">

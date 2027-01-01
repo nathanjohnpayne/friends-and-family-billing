@@ -468,7 +468,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
                             )}
                         </>
                     ) : (
-                        <p className="invoicing-hint" style={{ padding: '16px' }}>Add family members to see a preview.</p>
+                        <p className="invoicing-hint" style={{ padding: '16px' }}>Add members to see a preview.</p>
                     )
                 )}
             </div>

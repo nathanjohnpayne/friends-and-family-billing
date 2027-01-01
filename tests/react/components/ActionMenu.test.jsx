@@ -260,4 +260,24 @@ describe('ActionMenu with a labelled trigger (#555)', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
         expect(screen.getByRole('menu')).toBeInTheDocument();
     });
+
+    it('gives an icon menu the same keyboard behavior when asked (#531)', async () => {
+        const u = userEvent.setup();
+        render(
+            <ActionMenu label="Actions for Ada" keyboard>
+                <ActionMenuItem onClick={() => {}}>One</ActionMenuItem>
+                <ActionMenuItem onClick={() => {}}>Two</ActionMenuItem>
+            </ActionMenu>
+        );
+        const trigger = screen.getByRole('button', { name: 'Actions for Ada' });
+        expect(trigger).toHaveClass('action-menu-trigger');
+        trigger.focus();
+        await u.keyboard('{Enter}');
+        expect(item('One')).toHaveFocus();
+        await u.keyboard('{ArrowDown}');
+        expect(item('Two')).toHaveFocus();
+        await u.keyboard('{Escape}');
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(trigger).toHaveFocus();
+    });
 });

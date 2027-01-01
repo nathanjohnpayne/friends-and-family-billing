@@ -10,7 +10,7 @@ import Dialog from './Dialog.jsx';
  * @param {{
  *   open: boolean,
  *   title: string,
- *   message: string,
+ *   message: import('react').ReactNode,
  *   confirmLabel?: string,
  *   destructive?: boolean,
  *   onConfirm: () => void,
