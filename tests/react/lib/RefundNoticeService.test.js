@@ -79,6 +79,13 @@ describe('issueRefundNotice', () => {
         expect(result.shareUrl).toBe('https://example.com/injected');
     });
 
+    it('hands the link creator all five raw arrays and the year (#674)', async () => {
+        const source = { familyMembers: baseArgs.familyMembers, bills: [{ id: 'b1' }], payments: [{ id: 'p1' }],
+            creditAdjustments: [{ id: 'cadj_99' }], owedAdjustments: [{ id: 'o1' }], activeYear: baseArgs.activeYear };
+        await issueRefundNotice({ ...baseArgs, ...source });
+        for (const field of Object.keys(source)) expect(mockCreateLink.mock.calls[0][0][field]).toBe(source[field]);
+    });
+
     it('mints a refunds:read share link for the confirm CTA', async () => {
         await issueRefundNotice(baseArgs);
         expect(mockCreateLink).toHaveBeenCalledTimes(1);

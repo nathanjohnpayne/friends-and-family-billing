@@ -7,6 +7,8 @@
  * Surfaces the active-not_received follow-up count and a resolveNotice mutation
  * (re-send / cancel / dismiss-with-reason, ADR 0003). Resolving never reopens a
  * closed year (ADR 0007) — it writes a resolution record forward on the notice.
+ *
+ * Each read, and how it ended, is also recorded in share-source.js for the links (#674).
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -15,6 +17,7 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { useBillingData } from './useBillingData.js';
 import { joinPeers, readCurrent, shareChange, shareLoad } from './hookPeers.js';
 import { isRefundNotice, isActiveNotReceived } from '../../lib/refundNotice.js';
+import { startNoticeRead, finishNoticeRead, failNoticeRead, changeReadNotices } from '../../lib/share-source.js';
 
 /**
  * @returns {{ refundNotices: Array, loading: boolean, error: string|null, activeNotReceivedCount: number, reload: function, resolveNotice: function }}
@@ -48,6 +51,7 @@ export function useRefundNotices() {
         }
         setLoading(true);
         setError(null);
+        const read = startNoticeRead(user.uid, activeYear.id);
         try {
             const col = collection(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes');
             const snap = await readCurrent(channel, () => getDocs(col));
@@ -61,11 +65,13 @@ export function useRefundNotices() {
                 return bTime - aTime;
             });
             setRefundNotices(items);
+            finishNoticeRead(read, items);
             shareLoad(channel, items, applyNext);
         } catch (err) {
             console.error('Failed to load refund notices:', err);
             if (seq !== loadSeq.current) return;
             setError(err.message);
+            failNoticeRead(read);
         }
         setLoading(false);
     }, [canLoad, user?.uid, activeYear?.id, channel, applyNext]);
@@ -82,9 +88,11 @@ export function useRefundNotices() {
         const docRef = doc(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes', noticeId);
         const resolutionRecord = { ...resolution, resolvedAt: serverTimestamp() };
         await setDoc(docRef, { resolution: resolutionRecord, updatedAt: serverTimestamp() }, { merge: true });
-        shareChange(channel, prev => prev.map(n =>
+        const resolve = prev => prev.map(n =>
             n.id === noticeId ? { ...n, resolution: resolutionRecord } : n
-        ), applyNext);
+        );
+        changeReadNotices(user.uid, activeYear.id, resolve);
+        shareChange(channel, resolve, applyNext);
     }, [canLoad, user?.uid, activeYear?.id, channel, applyNext]);
 
     const activeNotReceivedCount = refundNotices.filter(isActiveNotReceived).length;

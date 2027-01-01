@@ -22,6 +22,7 @@ import { isLinkedToAnyone, calculateAnnualSummary, getHouseholdFinancials } from
 import { selectBillableCharges, summarizeChargePreview } from './chargeNotice.js';
 import { planHouseholdEdit, findHouseholdContactId, getHouseholdMemberIds, revertHouseholdFields } from './household.js';
 import { createAndPruneShareLink, rebuildMemberShareDocs } from './ShareLinkService.js';
+import { currentNotices, forgetNoticeRead } from './share-source.js';
 import { SaveQueue } from './SaveQueue.js';
 import { splitCents, computeSourceFingerprint, computePayloadFingerprint } from './year-end-review.js';
 import { RolloverError, ROLLOVER_OUTCOMES, ROLLOVER_RESOLUTIONS, OFFLINE_MESSAGE, classifyCommitFailure, classifyRolloverCompletion, rolloverEventIds } from './rollover-commit.js';
@@ -233,7 +234,10 @@ export class BillingYearService {
 
         // A different account (or sign-out) never inherits this one's write versions,
         // stopped years or Reload required state (#614).
-        if (this._user && this._user.uid !== (user && user.uid)) this._resetWriteState();
+        if (this._user && this._user.uid !== (user && user.uid)) {
+            this._resetWriteState();
+            forgetNoticeRead();
+        }
         this._user = user;
         if (!user) {
             this._setState({
@@ -2010,19 +2014,26 @@ export class BillingYearService {
         });
     }
 
-    /** @private Snapshot of the active year's state that a share rebuild or a new link reads. */
+    /**
+     * @private The source a share rebuild or a new link is built from (share-source.js):
+     * the active year's state and its Refund Notices, read in one synchronous step. A
+     * mutation replaces the state's arrays and records and never edits them, so later
+     * ones do not reach a source already taken.
+     */
     _shareRebuildInputs() {
         const { activeYear, familyMembers, bills, payments, creditAdjustments, owedAdjustments, settings } = this._state;
-        return {
-            userId: this._user ? this._user.uid : null,
+        const userId = this._user ? this._user.uid : null;
+        return Object.freeze({
+            userId,
             activeYear,
             familyMembers,
             bills,
             payments,
             owedAdjustments: owedAdjustments || [],
             creditAdjustments: creditAdjustments || [],
-            settings: settings || {}
-        };
+            settings: settings || {},
+            refundNotices: currentNotices(userId, activeYear ? activeYear.id : null)
+        });
     }
 
     /**
@@ -2043,7 +2054,8 @@ export class BillingYearService {
                 owedAdjustments: inputs.owedAdjustments,
                 creditAdjustments: inputs.creditAdjustments,
                 activeYear: inputs.activeYear,
-                settings: inputs.settings
+                settings: inputs.settings,
+                refundNotices: inputs.refundNotices
             });
         } catch (err) {
             console.error('Error rebuilding share documents after a household change:', err);

@@ -9,7 +9,8 @@
 import { doc, getDocs, collection, query, where, writeBatch, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase.js';
 import { generateRawToken, hashToken } from './validation.js';
-import { buildShareTokenDoc, buildShareUrl, buildPublicShareData, computeExpiryDate, buildShareScopes } from './share.js';
+import { buildShareTokenDoc, buildShareUrl, computeExpiryDate, buildShareScopes } from './share.js';
+import { boundNotices, buildShareDocument } from './share-source.js';
 
 const DEFAULT_EXPIRY_DAYS = 365;
 // Derive the default full-scope set from buildShareScopes (the single source of truth)
@@ -39,6 +40,7 @@ const MAX_ACTIVE_LINKS = 5;
  * @param {Array}    [opts.creditAdjustments]  refunds and carry-forwards (the carried-credit "remains" promise, #688)
  * @param {Object}   opts.activeYear
  * @param {Object}   opts.settings
+ * @param {Object}   [opts.refundNotices]  the year's Refund Notices and their read state (share-source.js)
  * @returns {Promise<{ url: string, tokenHash: string, rawToken: string }>}
  */
 export async function createAndPruneShareLink({
@@ -55,6 +57,7 @@ export async function createAndPruneShareLink({
     creditAdjustments,
     activeYear,
     settings,
+    refundNotices,
 }) {
     const resolvedScopes = scopes || DEFAULT_SCOPES;
     const resolvedExpiryDays = expiryDays !== undefined ? expiryDays : DEFAULT_EXPIRY_DAYS;
@@ -66,7 +69,9 @@ export async function createAndPruneShareLink({
     // Build documents
     const expiresAt = computeExpiryDate(resolvedExpiryDays);
     const tokenDocData = buildShareTokenDoc(userId, memberId, memberName, billingYearId, expiresAt, resolvedScopes);
-    const publicData = buildPublicShareData(familyMembers, bills, payments, memberId, resolvedScopes, userId, activeYear, settings, owedAdjustments, creditAdjustments);
+    const source = { familyMembers, bills, payments, owedAdjustments, creditAdjustments, activeYear, settings, refundNotices };
+    const publicData = buildShareDocument(source, { ownerId: userId, memberId, scopes: resolvedScopes,
+        refundNotices: boundNotices(refundNotices, userId, billingYearId) });
 
     // Query existing active links for this member+year
     const q = query(
@@ -146,6 +151,7 @@ export async function createAndPruneShareLink({
  * @param {Array}  [opts.creditAdjustments]  refunds and carry-forwards (the carried-credit "remains" promise, #688)
  * @param {Object} opts.activeYear
  * @param {Object} opts.settings
+ * @param {Object} [opts.refundNotices]  the year's Refund Notices and their read state (share-source.js)
  * @returns {Promise<number>} how many cached documents were rewritten
  */
 export async function rebuildMemberShareDocs({
@@ -159,6 +165,7 @@ export async function rebuildMemberShareDocs({
     creditAdjustments,
     activeYear,
     settings,
+    refundNotices,
 }) {
     if (!userId || !billingYearId) return 0;
     const ids = Array.from(new Set(memberIds || []));
@@ -177,6 +184,8 @@ export async function rebuildMemberShareDocs({
     ))));
     const hashes = snaps.flatMap(snap => snap.docs.map(d => d.id));
     if (hashes.length === 0) return 0;
+
+    const source = { familyMembers, bills, payments, owedAdjustments, creditAdjustments, activeYear, settings, refundNotices };
 
     // Read each token and its cached document inside one transaction, and write only
     // for tokens that are still active. A revocation that lands first is seen here; one
@@ -198,9 +207,8 @@ export async function rebuildMemberShareDocs({
             const token = tokenSnap.data();
             if (token.revoked || token.ownerId !== userId || token.billingYearId !== billingYearId) continue;
             const scopes = Array.isArray(token.scopes) ? token.scopes : DEFAULT_SCOPES;
-            const publicData = buildPublicShareData(
-                familyMembers, bills, payments, token.memberId, scopes, userId, activeYear, settings, owedAdjustments, creditAdjustments
-            );
+            const publicData = buildShareDocument(source, { ownerId: userId, memberId: token.memberId, scopes,
+                refundNotices: boundNotices(refundNotices, token.ownerId, token.billingYearId) });
             if (!publicData) continue;
             const cached = cacheSnap.exists() ? cacheSnap.data() : {};
             const metrics = {};

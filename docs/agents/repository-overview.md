@@ -98,6 +98,7 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 │       ├── persistence.js         # Firestore read/write operations
 │       ├── share.js               # Share token, public share data
 │       ├── ShareLinkService.js    # Share link CRUD, token lifecycle, public share sync
+│       ├── share-source.js        # Bound source of every public share, and where its document is built
 │       ├── sms.js                 # SMS deep link generation
 │       ├── mail.js                # Email queueing via Firestore mailQueue
 │       ├── paymentMethodsSync.js  # Payment-method → publicShares/publicQrCodes sync (Settings + Invoicing)
@@ -424,6 +425,7 @@ Manages the full share link lifecycle: create, revoke, update scopes, refresh pu
 - `validation.js` — `isValidE164()`, `isYearReadOnly()`, `yearReadOnlyMessage()`
 - `household.js` — `planHouseholdEdit()`, `findHouseholdContactId()`, `getHouseholdMemberIds()`, `getHouseholdName()`, `defaultHouseholdName()`; the mutation is `BillingYearService.saveHousehold()` / `changeHouseholdContact()` (ADR 0011)
 - `share.js` — `generateRawToken()`, `hashToken()`, `buildPublicShareData()`, `refreshPublicShares()`
+- `share-source.js` — `buildShareDocument()`, the one place a client writer builds a public share document; `currentNotices()` / `boundNotices()` and the read functions that `useRefundNotices` reports to (#674)
 - `public-money-protocol.js` — `admitPublicShare()`, `hasMoneyProtocol()`; decides what the share page may show from one response (inactive until #676)
 - `invoice.js` — `buildInvoiceSubject()`, `buildInvoiceBody()`, `buildFullInvoiceText()`, `getInvoiceSummaryContext()`, `renderInvoiceTemplate()`, `buildInvoiceTemplateEmailPayload()`; `renderInvoiceTemplate()` is the canonical HTML path for Invoicing preview and template-generated email output
 - `sms.js` — `buildSmsDeepLink()`, `openSmsComposer()`
