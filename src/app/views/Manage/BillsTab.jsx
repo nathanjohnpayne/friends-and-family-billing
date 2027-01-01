@@ -318,10 +318,10 @@ export default function BillsTab() {
     );
 }
 
-/** The field the service's refusal is about. */
+/** Ties the service's refusal to the field it names; one about the year marks no field. */
+const FIELD_ERRORS = { name: /^Bill name/, amount: /^Amount/, website: /^Website/ };
 function fieldErrorProps(field, error, errorId) {
-    const owner = /^Amount/.test(error) ? 'amount' : /^Website/.test(error) ? 'website' : 'name';
-    return error && owner === field ? { 'aria-invalid': true, 'aria-describedby': errorId } : {};
+    return FIELD_ERRORS[field].test(error) ? { 'aria-invalid': true, 'aria-describedby': errorId } : {};
 }
 
 function BillComposer({ onAdd, onAdded }) {

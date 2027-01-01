@@ -207,6 +207,8 @@ describe('edit form', () => {
         await user.click(button('Save'));
         expect(screen.getByRole('alert')).toHaveTextContent('The billing year is loading.');
         expect(field('Name')).toHaveValue('Northline');
+        expect(field('Name')).not.toHaveAttribute('aria-invalid');
+        expect(amountField()).not.toHaveAttribute('aria-invalid');
     });
 
     it.each(['Cancel', 'Escape'])('discards the edit on %s and returns focus to the pencil', async how => {
@@ -416,6 +418,18 @@ describe('add a bill', () => {
         expect(screen.getByLabelText('Bill name (required)')).toHaveValue(name);
         expect(screen.getByLabelText('Website (optional)')).toHaveValue(website);
         expect(service.getState().bills).toHaveLength(3);
+    });
+
+    it('marks no field when the year refuses the bill', async () => {
+        renderTab();
+        await open();
+        await user.type(screen.getByLabelText('Bill name (required)'), 'Vault');
+        await user.type(screen.getByLabelText('Amount (required)'), '5');
+        service.addBill.mockImplementationOnce(() => { throw new Error('The billing year is loading. Try again in a moment.'); });
+        await submit();
+        expect(screen.getByRole('alert')).toHaveTextContent('The billing year is loading.');
+        expect(screen.getByRole('form').querySelector('[aria-invalid]')).toBeNull();
+        expect(screen.getByLabelText('Bill name (required)')).toHaveValue('Vault');
     });
 
     it('returns focus to Add bill on Cancel', async () => {
