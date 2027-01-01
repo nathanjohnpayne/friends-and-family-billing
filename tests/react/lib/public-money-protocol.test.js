@@ -64,6 +64,11 @@ describe('public money protocol (#672)', () => {
         ['missing payment history', p => { delete p.paymentHistory; }],
         ['missing payment methods', p => { delete p.paymentMethods; }],
         ['balance as text', p => { p.paymentSummary.balanceRemaining = '12.00'; }],
+        ...['usageChargesBilled', 'totalOwed', 'paymentsReceived', 'refundsAndCarryForwards'].flatMap(field => [
+            ['missing ' + field, p => { delete p.paymentSummary[field]; }],
+            [field + ' as text', p => { p.paymentSummary[field] = '12.00'; }],
+            [field + ' as null', p => { p.paymentSummary[field] = null; }]
+        ]),
         ['null payment', p => { p.paymentHistory.payments[0].amount = null; }],
         ['bill share missing', p => { delete p.summary.bills[0].annualShare; }],
         ['linked bill split by zero', p => { p.linkedMembers[0].bills[0].splitCount = 0; }],

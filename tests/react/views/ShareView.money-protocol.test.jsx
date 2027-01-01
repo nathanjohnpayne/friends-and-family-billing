@@ -5,7 +5,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
+import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, versionedSummary, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
+import { buildPublicMoneyPayload } from '@/lib/household-money.js';
+import vectors from '../../public-money-vectors.cjs';
 
 vi.mock('@/lib/firebase.js', () => ({ db: {}, storage: {} }));
 const mockGetDoc = vi.fn();
@@ -44,6 +46,8 @@ function respond(...responses) {
 function cached(data) {
     mockGetDoc.mockResolvedValue({ exists: () => true, data: () => ({ ...data, revoked: false, expiresAt: null, updatedAt: { toDate: () => new Date() } }) });
 }
+/** One shared vector, serialized and sent as JSON. */
+const serialized = ({ source, context }) => JSON.parse(JSON.stringify(buildPublicMoneyPayload(source, context)));
 const postsTo = url => global.fetch.mock.calls.filter(call => call[0] === url).map(call => JSON.parse(call[1].body));
 const tryAgain = () => userEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
@@ -208,7 +212,7 @@ describe('ShareView money protocol (#672)', () => {
     });
 
     it('replaces available money with the response read after a report', async () => {
-        const paymentSummary = { combinedAnnualTotal: 500, combinedMonthlyTotal: 41.67, totalPaid: 110.05, balanceRemaining: 389.95 };
+        const paymentSummary = versionedSummary({ combinedAnnualTotal: 500, combinedMonthlyTotal: 41.67, totalPaid: 110.05, balanceRemaining: 389.95 });
         respond(ok(availablePayload()), ok(availablePayload({ paymentSummary })));
         render(<ShareView />);
         await expectMoneyShown();
@@ -312,13 +316,17 @@ describe('ShareView money protocol (#672)', () => {
         const full = state => {
             const payload = availablePayload({ financialState: state });
             payload.paymentMethods = ['venmo', 'zelle', 'apple_cash', 'check', 'paypal', 'other'].map(type => ({ id: type, type, label: type,
-                name: 'n', email: 'e@example.com', phone: '1', address: 'a', handle: 'h', url: 'https://example.com', instructions: 'i' }));
+                name: 'n', email: 'e@example.com', phone: '1', address: 'a', handle: 'h', url: 'https://example.com', instructions: 'i', enabled: true, preferred: false, hasQrCode: true }));
             payload.serviceCredits = { total: 1, items: [{ billName: 'b', reason: 'r', amount: 1 }] };
             payload.disputes = [{ ...payload.disputes[0], proposedCorrection: 'p', evidence: [{ name: 'f', contentType: 'image/png' }] }];
             return payload;
         };
         const places = (value, path = []) => value && typeof value === 'object'
             ? Object.keys(value).flatMap(key => [[...path, key], ...places(value[key], [...path, key])]) : [];
+        // The fixture must have every field that the serializer can emit (#673).
+        const fields = payload => new Set(places(payload).map(path => path.filter(key => !/^\d+$/.test(key)).join('.')));
+        const covered = fields(full('available'));
+        expect([...fields(serialized(vectors.cases.available.at(-1)))].filter(field => !covered.has(field))).toEqual([]);
         const blank = [];
         for (const state of ['available', 'unavailable']) {
             for (const path of places(full(state))) {
@@ -343,6 +351,47 @@ describe('ShareView money protocol (#672)', () => {
         }
         expect(blank).toEqual([]);
     }, 60000);
+
+    describe('payloads from the serializer (#673)', () => {
+        const { available, unavailable } = vectors.cases;
+        const show = async payload => {
+            respond(ok(payload));
+            const page = render(<ShareView />);
+            await screen.findByRole('heading', { level: 1, name: /Moreau/ });
+            return page;
+        };
+
+        // The page does not state every credit yet; #676 gives it the new figures to render.
+        it('renders every available vector and the amount still due', async () => {
+            for (const vector of available) {
+                const payload = serialized(vector);
+                const { unmount } = await show(payload);
+                const { balanceRemaining } = payload.paymentSummary;
+                expect(screen.queryByRole('button', { name: 'Try again' }), vector.name).not.toBeInTheDocument();
+                if (balanceRemaining > 0) expect(document.body.textContent, vector.name).toContain('$' + balanceRemaining.toFixed(2) + ' due for 2026');
+                else expect(document.body.textContent, vector.name).not.toContain('due for 2026');
+                unmount();
+            }
+        });
+
+        it('renders every section of a full household', async () => {
+            await show(serialized(available.at(-1)));
+            expect(screen.getByRole('heading', { name: 'Payment Methods' })).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: 'Your Refunds' })).toBeInTheDocument();
+            expect(screen.getByText(/2 upcoming charges/)).toBeInTheDocument();
+            expect(screen.getByText('$754.56 due for 2026')).toBeInTheDocument();
+            expect(document.body.textContent).not.toMatch(/PRIVATE|undefined|NaN|\[object/);
+        });
+
+        it('withholds all money for every hold', async () => {
+            for (const vector of unavailable) {
+                const { unmount } = await show(serialized(vector));
+                expect(screen.getByRole('heading', { name: UNAVAILABLE }), vector.name).toBeInTheDocument();
+                expectMoneyWithheld({ historicalAmounts: [] });
+                unmount();
+            }
+        });
+    });
 
     describe("today's unmarked traffic", () => {
         it('still renders from a fresh cache, counts once and makes no live read', async () => {

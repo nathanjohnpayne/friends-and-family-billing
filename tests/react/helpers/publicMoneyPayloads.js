@@ -1,6 +1,7 @@
 /**
  * Version 1 public money payloads for #672. No writer emits the protocol yet, so these
- * put its two markers on what the client writer builds today, as JSON would carry it.
+ * put its two markers, and the four figures only it has, on what the client writer builds
+ * today, as JSON would carry it. tests/public-money-vectors.cjs has the real ones (#673).
  */
 import { buildPublicShareData } from '@/lib/share.js';
 import { carriedMembers, carriedBills, carriedSeeds } from './carriedShareFixture.js';
@@ -24,8 +25,12 @@ export function unmarkedPayload(overrides = {}) {
     return JSON.parse(JSON.stringify({ ...data, refundNotices, disputes, ...overrides }));
 }
 
-export const availablePayload = (overrides = {}) =>
-    unmarkedPayload({ moneyProjectionVersion: 1, financialState: 'available', ...overrides });
+/** The version 1 payment summary for a household with no billed charge and no refund. */
+export const versionedSummary = summary => ({ ...summary, usageChargesBilled: 0, totalOwed: summary.combinedAnnualTotal,
+    paymentsReceived: summary.totalPaid, refundsAndCarryForwards: 0 });
+
+export const availablePayload = (overrides = {}) => unmarkedPayload({ moneyProjectionVersion: 1, financialState: 'available',
+    paymentSummary: versionedSummary(unmarkedPayload().paymentSummary), ...overrides });
 
 /** What ADR 0010 allows on a hold: identity, scopes and history, and no money key. */
 export function unavailablePayload(overrides = {}) {

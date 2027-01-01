@@ -36,44 +36,8 @@ export function normalizeRefundConfirmation(value) {
     return REFUND_CONFIRMATIONS.includes(value) ? value : null;
 }
 
-/**
- * An ACTIVE, UNRESOLVED `not_received` is the only refund-notice state that is
- * actionable for the administrator (ADR 0003). Once the admin resolves it
- * (re-send / cancel / dismiss-with-reason) it is no longer active.
- * @param {{ kind?: string, confirmation?: string, resolution?: Object|null }} notice
- * @returns {boolean}
- */
-export function isActiveNotReceived(notice) {
-    if (!isRefundNotice(notice)) return false;
-    if (notice.confirmation !== 'not_received') return false;
-    return !notice.resolution;
-}
-
-/**
- * The set of `creditAdjustmentId`s whose household credit is RE-OPENED by an
- * active, unresolved `not_received` report (ADR 0003). Recording a refund
- * optimistically cleared the credit (#318), but the member says the money never
- * arrived, so that disposition must stop counting and the credit is owed again
- * until the administrator resolves it (re-send / cancel / dismiss). The
- * settlement layer excludes these adjustments so Net Contribution rises back and
- * the credit reappears.
- *
- * This is the OPEN-year correction only. A closed year is corrected forward
- * (ADR 0007), so callers pass an empty set (or skip the re-open) for read-only
- * years rather than reanimating a frozen ledger.
- *
- * @param {Array} refundNotices
- * @returns {Set<string>}
- */
-export function reopenedCreditAdjustmentIds(refundNotices) {
-    const ids = new Set();
-    (refundNotices || []).forEach(notice => {
-        if (isActiveNotReceived(notice) && notice.creditAdjustmentId) {
-            ids.add(notice.creditAdjustmentId);
-        }
-    });
-    return ids;
-}
+// The reopening rule is shared with Cloud Functions, so it lives beside the household authority.
+export { isActiveNotReceived, reopenedCreditAdjustmentIds } from './household-money.js';
 
 /**
  * Build the Firestore document body for a Refund Notice.
