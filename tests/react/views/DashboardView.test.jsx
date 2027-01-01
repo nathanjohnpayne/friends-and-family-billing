@@ -386,7 +386,7 @@ describe('DashboardView', () => {
                 service
             });
             // Alice's household card carries the Bill Charges action (household-grain).
-            fireEvent.click(screen.getByText('Alice').closest('.settlement-card-main'));
+            fireEvent.click(screen.getByText('Alice & Carol').closest('.settlement-card-main'));
             fireEvent.click(screen.getByText('Bill Charges'));
             expect(screen.getByText('Carol roaming')).toBeInTheDocument(); // previewed in the dialog
             fireEvent.click(screen.getByText('Bill & Notify'));

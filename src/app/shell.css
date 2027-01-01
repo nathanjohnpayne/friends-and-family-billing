@@ -1924,19 +1924,23 @@ img, svg { display: block; max-width: 100%; }
 }
 
 /* The card edge repeats the badge's status hue (same palette tokens). */
-.settlement-card--outstanding { border-left: 3px solid var(--color-status-outstanding-fg); }
-.settlement-card--partial { border-left: 3px solid var(--color-status-partial-fg); }
-.settlement-card--settled { border-left: 3px solid var(--color-status-settled-fg); }
-.settlement-card--credit { border-left: 3px solid var(--color-status-credit-fg); }
+.settlement-card--outstanding { border-left: 4px solid var(--color-status-outstanding-fg); }
+.settlement-card--partial { border-left: 4px solid var(--color-status-partial-fg); }
+.settlement-card--settled { border-left: 4px solid var(--color-status-settled-fg); }
+.settlement-card--credit { border-left: 4px solid var(--color-status-credit-fg); }
 
+/* Wireframe .hh-head: who / figures / status / toggle on one line; narrower
+   screens restack it in the 900px and 640px blocks below. */
 .settlement-card-main {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "who figures status toggle";
     align-items: center;
-    justify-content: space-between;
-    padding: var(--space-3, 16px);
+    gap: 10px 20px;
+    padding: 14px var(--space-3, 16px);
+    border-radius: var(--radius-card, 12px);
     cursor: pointer;
     transition: background 0.15s;
-    gap: var(--space-2, 8px);
 }
 
 .settlement-card-main:hover {
@@ -1944,15 +1948,31 @@ img, svg { display: block; max-width: 100%; }
 }
 
 .settlement-card-left {
+    grid-area: who;
     display: flex;
     align-items: center;
-    gap: var(--space-2, 8px);
+    gap: 12px;
     min-width: 0;
 }
 
+/* The household's members as one overlapping cluster, all the same size; a
+   sixth avatar starts a second line. */
+.settlement-avatars {
+    display: flex;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    max-width: 128px;
+    padding-right: 8px;
+}
+
+.settlement-avatars .settlement-avatar {
+    margin-right: -8px;
+    box-shadow: 0 0 0 2px var(--color-surface);
+}
+
 .settlement-avatar {
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     overflow: hidden;
     flex-shrink: 0;
@@ -1960,11 +1980,6 @@ img, svg { display: block; max-width: 100%; }
     display: flex;
     align-items: center;
     justify-content: center;
-}
-
-.settlement-avatar--sm {
-    width: 28px;
-    height: 28px;
 }
 
 .settlement-avatar-img {
@@ -1988,9 +2003,13 @@ img, svg { display: block; max-width: 100%; }
 
 .settlement-card-info strong {
     font-size: 0.875rem;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+}
+
+.settlement-card-info .settlement-card-title {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
 }
 
 .settlement-card-meta {
@@ -1998,59 +2017,62 @@ img, svg { display: block; max-width: 100%; }
     color: var(--color-text-muted);
 }
 
-.settlement-card-right {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2, 8px);
-    flex-shrink: 0;
-}
-
-.settlement-card-name-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1, 4px);
-}
-
-.settlement-linked-badge {
+/* Wireframe .pend: a note under the household's name. */
+.settlement-card-pill {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    background: var(--color-ink);
-    color: var(--color-text-inverse);
-    font-size: 0.65rem;
-    font-weight: 700;
-    border-radius: 99px;
-    min-width: 20px;
-    height: 18px;
-    padding: 0 4px;
+    align-self: flex-start;
+    gap: 5px;
+    margin-top: 5px;
+    padding: 1px 9px;
+    border-radius: 10px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.6;
 }
 
+.settlement-card-pill svg {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+}
+
+.settlement-card-pill--pending { display: inline-block; background: var(--color-status-warning-bg); color: var(--color-status-warning-fg); }
+.settlement-card-pill--reopened { background: var(--color-status-credit-bg); color: var(--color-status-credit-fg); }
+
+.settlement-card-figures { grid-area: figures; }
+
+.settlement-card-status {
+    grid-area: status;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Wireframe .figs / .fig: plain labelled amounts, the same on the household
+   header and on every member row. */
 .settlement-summary-boxes {
     display: flex;
-    gap: var(--space-2, 8px);
+    gap: 18px;
 }
 
-.settlement-summary-box {
-    text-align: center;
-    padding: var(--space-1, 4px) var(--space-2, 8px);
-    background: var(--color-surface-dim);
-    border-radius: var(--radius-input, 8px);
-    min-width: 64px;
-}
+.settlement-summary-box { min-width: 76px; }
 
 .settlement-summary-label {
     display: block;
     font-size: 0.65rem;
-    font-weight: 500;
+    font-weight: 600;
     color: var(--color-text-muted);
     text-transform: uppercase;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.08em;
 }
 
 .settlement-summary-value {
     display: block;
-    font-size: 0.85rem;
-    font-weight: 700;
+    margin-top: 1px;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 .settlement-summary-paid { color: var(--color-success); }
@@ -2061,11 +2083,37 @@ img, svg { display: block; max-width: 100%; }
 .balance-owed { color: var(--color-danger); }
 .settlement-summary-credit { color: var(--color-status-credit-fg); }
 
-.settlement-expand-toggle {
-    color: var(--color-primary);
+.settlement-expand-toggle,
+.settlement-member-toggle {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
     font-size: 0.75rem;
     font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+}
+
+.settlement-expand-toggle {
+    grid-area: toggle;
+    min-height: 24px;
+    color: var(--color-primary);
     white-space: nowrap;
+}
+
+.settlement-member-toggle {
+    min-height: 24px;
+    color: var(--color-text-secondary);
+}
+
+.settlement-member-toggle:hover { color: var(--color-text); }
+
+.settlement-expand-toggle:focus-visible,
+.settlement-member-toggle:focus-visible {
+    outline: 2px solid var(--color-text);
+    outline-offset: 2px;
+    border-radius: 2px;
 }
 
 .settlement-filter-info {
@@ -2076,21 +2124,53 @@ img, svg { display: block; max-width: 100%; }
 
 .settlement-card-detail {
     border-top: 1px solid var(--color-border-light);
-    padding: var(--space-3, 16px);
-    background: var(--color-surface-dim);
+    padding: 4px var(--space-3, 16px) 14px;
 }
 
+/* Members: equal rows, no indentation (wireframe .mrow). Fixed tracks keep the
+   figures and pills of every row in line. */
+.settlement-member-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.settlement-member-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 104px;
+    gap: 8px 16px;
+    align-items: center;
+    padding: 10px 0;
+}
+
+.settlement-member-row + .settlement-member-row { border-top: 1px solid var(--color-border-light); }
+
+.settlement-member-who {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.settlement-member-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+}
+
+.settlement-member-name .household-contact-tag { margin-left: 0; }
+
+.settlement-member-row .settlement-summary-value { font-size: 0.8125rem; }
+.settlement-member-status { grid-column: 3; }
+
+/* A member's bills, opened from their row (wireframe .brk). */
 .settlement-breakdown {
-    margin-bottom: var(--space-2, 8px);
-}
-
-.settlement-breakdown-header {
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--color-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-    margin-bottom: var(--space-1, 4px);
+    grid-column: 1 / -1;
+    padding: 8px 12px;
+    background: var(--color-surface-dim);
+    border: 1px solid var(--color-border-light);
+    border-radius: var(--radius-menu, 10px);
 }
 
 /* The household contact (#528): a neutral label, not a rank — Graphite text on
@@ -2112,9 +2192,17 @@ img, svg { display: block; max-width: 100%; }
 .settlement-breakdown-row {
     display: flex;
     justify-content: space-between;
+    gap: 4px 12px;
     font-size: 0.8rem;
-    padding: 2px 0;
+    padding: 4px 0;
 }
+
+.settlement-amount {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.settlement-breakdown-row:not(.settlement-breakdown-grand-total) .settlement-amount { white-space: nowrap; }
 
 .settlement-bill-name {
     display: flex;
@@ -2140,16 +2228,17 @@ img, svg { display: block; max-width: 100%; }
     padding-top: var(--space-1, 4px);
 }
 
-.settlement-breakdown-linked {
-    color: var(--color-text-secondary);
-    font-size: 0.75rem;
-}
-
 .settlement-breakdown-grand-total {
-    font-weight: 700;
+    font-weight: 600;
     border-top: 1px solid var(--color-border);
     margin-top: var(--space-1, 4px);
-    padding-top: var(--space-1, 4px);
+    padding: 10px 0 6px;
+}
+
+.settlement-refund-withheld {
+    margin: 10px 0 0;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
 }
 
 .settlement-breakdown-empty {
@@ -2158,82 +2247,10 @@ img, svg { display: block; max-width: 100%; }
     margin: 0;
 }
 
-.settlement-section-label {
-    font-size: 0.7rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-text-secondary);
-    margin-bottom: var(--space-2, 8px);
-}
-
-.settlement-linked-section {
-    margin-bottom: var(--space-2, 8px);
-}
-
-.settlement-linked-row {
-    padding: var(--space-2, 8px) 0;
-    border-top: 1px solid var(--color-border-light);
-}
-
-.settlement-linked-member {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2, 8px);
-    margin-bottom: var(--space-2, 8px);
-    cursor: pointer;
-}
-
-.settlement-linked-member strong {
-    font-size: 0.8rem;
-}
-
-.child-indicator {
-    display: inline-block;
-    width: 0.75rem;
-    height: 0.75rem;
-    flex-shrink: 0;
-}
-
-.child-indicator::before {
-    content: '';
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-left: 1.5px solid var(--color-text-faint);
-    border-bottom: 1.5px solid var(--color-text-faint);
-    border-bottom-left-radius: 3px;
-}
-
-.settlement-summary-boxes--linked {
-    margin-left: calc(var(--space-2, 8px) + 0.9rem + var(--space-2, 8px));
-}
-
 .settlement-breakdown-formula {
     font-size: 0.75rem;
     color: var(--color-text-secondary);
     font-variant-numeric: tabular-nums;
-}
-
-.settlement-linked-toggle-hint {
-    font-size: 0.65rem;
-    color: var(--color-text-faint);
-    margin-left: auto;
-}
-
-.settlement-linked-breakdown {
-    margin-left: calc(var(--space-2, 8px) + 0.9rem + var(--space-2, 8px));
-    padding-top: var(--space-1, 4px);
-    border-top: 1px dashed var(--color-border-light);
-    margin-bottom: var(--space-1, 4px);
-}
-
-.settlement-same-bills-note {
-    font-size: 0.75rem;
-    font-style: italic;
-    color: var(--color-text-secondary);
-    margin: 0;
-    padding: var(--space-1, 4px) 0;
 }
 
 /* ── Settlement Card Actions ───────────────────────────── */
@@ -4623,6 +4640,16 @@ img, svg { display: block; max-width: 100%; }
     .nav-user-name { display: none; }
 }
 
+/* Tablet household card: the figures take their own line (wireframe, 900px). */
+@media (max-width: 900px) {
+    .settlement-card-main {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-areas: "who status toggle" "figures figures figures";
+    }
+
+    .settlement-card-figures .settlement-summary-box { flex: 1; }
+}
+
 /* Phone dialogs are bottom sheets (RD-14; wireframe phone .modal / .dlg /
    .grab / .dlg-f). The sheet is anchored to the bottom edge, its footer
    buttons share the full width with the primary action last (nearest the
@@ -4806,48 +4833,53 @@ img, svg { display: block; max-width: 100%; }
         text-align: center;
     }
 
-    /* ── Settlement card mobile reflow ──────────────────── */
+    /* ── Settlement card mobile reflow (wireframe phone .hh-head / .mrow) ── */
     .settlement-card-main {
-        flex-wrap: wrap;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "who toggle" "status status" "figures figures";
+        gap: 10px;
+        padding: 12px 14px;
     }
 
-    .settlement-card-left {
-        flex: 1 1 100%;
-        margin-bottom: var(--space-1, 4px);
-    }
+    /* Four avatars or more take their own line, so the name keeps its width. */
+    .settlement-card-left:has(.settlement-avatar:nth-child(4)) { flex-wrap: wrap; }
+    .settlement-card-left:has(.settlement-avatar:nth-child(4)) .settlement-card-info { flex: 1 1 100%; }
 
-    .settlement-card-right {
-        flex: 1 1 100%;
-        flex-wrap: wrap;
-        gap: var(--space-1, 4px) var(--space-2, 8px);
+    .settlement-card-detail {
+        padding: 4px 14px 12px;
     }
 
     .settlement-summary-boxes {
-        flex: 1 1 100%;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
     }
 
     .settlement-summary-box {
         min-width: 0;
-        flex: 1;
-        padding: var(--space-1, 4px) var(--space-1, 4px);
     }
 
-    .settlement-summary-label {
-        font-size: 0.7rem;
+    .settlement-card-main .settlement-summary-value {
+        font-size: 0.875rem;
     }
 
-    .settlement-summary-value {
-        font-size: 0.8rem;
+    .settlement-member-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        row-gap: 6px;
     }
 
-    .settlement-expand-toggle {
-        font-size: 0.7rem;
-        margin-left: auto;
+    .settlement-member-row .settlement-summary-boxes {
+        grid-column: 1 / -1;
+        grid-row: 2;
     }
 
-    /* Linked member summary boxes */
-    .settlement-summary-boxes--linked {
-        margin-left: 0;
+    .settlement-member-status {
+        grid-column: 2;
+        grid-row: 1;
+    }
+
+    .settlement-breakdown-grand-total {
+        flex-wrap: wrap;
     }
 
     /* ── Bill breakdown progressive disclosure ─────────── */

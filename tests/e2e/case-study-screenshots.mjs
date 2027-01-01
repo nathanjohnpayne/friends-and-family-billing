@@ -68,6 +68,8 @@ await page.route('https://img.logo.dev/**', (route) => {
 await page.goto('http://localhost:' + PORT + '/dashboard');
 await page.waitForSelector('.settlement-filter-chip');
 await page.locator('.settlement-card-main').first().click();
+// A household's breakdowns start closed: open the first member's.
+await page.locator('.settlement-member-toggle').first().click();
 await page.waitForSelector('.settlement-breakdown');
 await page.evaluate(() => document.fonts.ready);
 // The published images need real logos: fail rather than shoot the initials

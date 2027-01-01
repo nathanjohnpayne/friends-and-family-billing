@@ -1,15 +1,15 @@
 /**
- * SettlementBoard — household cards showing per-member settlement status.
+ * SettlementBoard — one card per household, its members listed as equal rows (#554).
  * Port of updateSummary() from main.js:1914.
  */
 import { useState } from 'react';
-import { calculateAnnualSummary, getPaymentTotalForMember, isLinkedToAnyone, getHouseholdFinancials } from '../../lib/calculations.js';
+import { calculateAnnualSummary, getHouseholdFinancials, getHouseholdRecordedRefund, isLinkedToAnyone } from '../../lib/calculations.js';
 import { isActionableReview } from '../../lib/validation.js';
 import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
-import StatusBadge, { StatusGlyph, getPaymentStatus } from './StatusBadge.jsx';
+import StatusBadge, { StatusGlyph } from './StatusBadge.jsx';
 import ActionMenu, { ActionMenuItem } from './ActionMenu.jsx';
 import CompanyLogo from './CompanyLogo.jsx';
-import { getHouseholdName } from '../../lib/household.js';
+import { getHouseholdMemberIds, getHouseholdName } from '../../lib/household.js';
 import Dialog from './Dialog.jsx';
 import FinancialUnavailable from './FinancialUnavailable.jsx';
 import { getHouseholdFinancialAvailability, FINANCIAL_UNAVAILABLE } from '../../lib/financial-availability.js';
@@ -27,6 +27,28 @@ function MemberAvatar({ member }) {
         return <img src={gravatarUrl} alt={member.name} className="settlement-avatar-img" onError={() => setGravatarFailed(true)} />;
     }
     return <span className="settlement-avatar-initials">{getInitials(member.name)}</span>;
+}
+
+/** First names as a phrase: "Ada", "Ada & Tobi", "Ada, Tobi & Zara". */
+function joinFirstNames(members) {
+    const names = members.map(m => String(m.name || '').trim().split(/\s+/)[0]);
+    return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' & ' + names[names.length - 1];
+}
+
+/**
+ * One member's own figures, read from the same authority as the household's.
+ * Bill shares, payments, Service Credits and billed Usage Charges are recorded
+ * per member, so they belong to the member's row. The carried opening balance
+ * and Refunds / carry-forwards are household records that are merely stored
+ * under the contact's id (ADR 0001, 0005), so they are left out here and listed
+ * once for the household; on the contact's row they would read as that person's.
+ */
+function getMemberFinancials(member, source) {
+    return getHouseholdFinancials({ ...member, linkedMembers: [] }, {
+        ...source,
+        creditAdjustments: [],
+        owedAdjustments: source.owedAdjustments.filter(row => row?.kind !== 'carry_opening')
+    });
 }
 
 /** Payment method options matching legacy main.js:5173 */
@@ -58,11 +80,11 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
     const summary = calculateAnnualSummary(familyMembers, bills.filter(bill => bill.members?.length && typeof bill.amount === 'number' && Number.isFinite(bill.amount)));
     const source = { familyMembers, bills, payments, creditAdjustments, owedAdjustments };
 
-    // Only show parent/independent members as top-level rows (mirrors main.js:1932)
+    // One card per household, keyed by its contact; an individual is a household of one.
     const mainMembers = familyMembers.filter(m => !isLinkedToAnyone(familyMembers, m.id));
 
     // Members with an open or in-review Review Request; a household is marked
-    // when its primary or any linked member has one.
+    // when any of its members has one.
     const reviewMemberIds = new Set((disputes || []).filter(isActionableReview).map(d => String(d.memberId)));
 
     const rows = mainMembers.map(member => {
@@ -72,21 +94,16 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
         const financials = getHouseholdFinancials(member, source, { reopenedAdjustmentIds });
         const display = projectHouseholdDisplay(source, member, { reopenedAdjustmentIds });
         const available = financials.ok !== false && display.ok;
-        const linkedData = [];
-
-        (member.linkedMembers || []).forEach(linkedId => {
-            const ls = summary[linkedId];
-            if (ls) {
-                linkedData.push(ls);
-            }
-        });
-
-        // Carried opening balance (#322, ADR 0005/0006): a carried credit (negative)
-        // lowers the household's owed/annual total, a carried charge (positive) raises
-        // it. Floored at 0 to match getHouseholdFinancials. combinedTotal is the
-        // household's effective owed for THIS year (bills ± carried opening balance).
-        const combinedTotal = available ? display.annual : undefined;
         const payment = available ? display.P : undefined;
+
+        // Members are listed in the order of the member list, not contact first, so
+        // the order carries no rank.
+        const memberIds = getHouseholdMemberIds(member);
+        const householdMembers = familyMembers.filter(m => memberIds.includes(m.id) && summary[m.id]).map(m => ({
+            member: m,
+            bills: summary[m.id].bills,
+            figures: available ? getMemberFinancials(m, source) : null
+        }));
 
         // Household-grain credit (ADR 0001): Net Contribution = gross paid minus
         // recorded refunds/carry-forwards. Status, the collectable balance, and the
@@ -105,28 +122,43 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
         // +). The card balance, status, credit, and Record-Payment gate all derive from
         // this adjusted figure (matching the dashboard Outstanding KPI), not just the
         // gross bill split. Deferred charges (#317) are excluded — they never raise owed.
-        // `combinedTotal` (above) stays the gross bill split ± the carried opening balance
-        // for the displayed "Annual" figure; service credits and billed charges follow
-        // Option B and surface only in the balance, not the bill's own amount.
+        // It is also the "Owed" figure on the card, so owed, paid and balance agree; the
+        // bill breakdown keeps each bill's own amount (Option B).
         const { owed, credit } = financials;
         const balance = financials.balance;
-        const status = !available ? 'unavailable' : financials.cents.balance > 0
-            ? (financials.cents.N > 0 ? 'partial' : 'outstanding')
-            : financials.cents.balance < 0 ? 'credit' : 'settled';
+        const status = available ? statusOf(financials.cents) : 'unavailable';
 
         // Deferred Usage Charges (#317) — household-grain pending count/total.
         // These are NOT-YET-DUE and deliberately excluded from balance/status above.
         const pendingCount = owedAdjustments.filter(row => row && row.kind === 'usage_charge' && row.status === 'deferred'
-            && [member.id, ...(member.linkedMembers || [])].includes(row.memberId)).length;
+            && memberIds.includes(row.memberId)).length;
         const pendingCharges = available ? { count: pendingCount, total: display.deferredCents } : { count: pendingCount };
 
+        // Refunds of this household with an active not-received report (ADR 0003). The
+        // caller's reopened set decides; a closed year passes none.
+        // The amount is projected like every other figure here, so the pill agrees with
+        // the credit the report re-opens. A malformed stored amount fails that projection
+        // and leaves no total, so the pill then states the report without an amount.
+        const reopenedRows = creditAdjustments.filter(row => row && reopenedAdjustmentIds?.has(row.id));
+        const reopenedRefund = {
+            has: getHouseholdRecordedRefund(member, reopenedRows).has,
+            total: getHouseholdFinancials(member, { ...source, creditAdjustments: reopenedRows }).creditAdjustmentTotal
+        };
 
-        const openReview = [member.id, ...(member.linkedMembers || [])].some(id => reviewMemberIds.has(String(id)));
+        // Recorded for the household, not for one member; listed above the total.
+        const adjustments = available ? { opening: display.O, disposed: display.R } : null;
 
-        const householdName = linkedData.length > 0 ? getHouseholdName(member, familyMembers) : '';
+        const openReview = memberIds.some(id => reviewMemberIds.has(String(id)));
+
+        const many = householdMembers.length > 1;
+        const firstNames = joinFirstNames(householdMembers.map(m => m.member));
+        const householdName = many ? getHouseholdName(member, familyMembers) : '';
+        const title = !many ? member.name : householdName ? householdName + ' household' : firstNames;
+        const subtitle = !many ? 'Individual' : (householdName ? firstNames + ' \u00b7 ' : '') + householdMembers.length + ' members';
+        const shared = { member, available, householdMembers, status, openReview, title, subtitle };
         return available
-            ? { member, available, data, combinedTotal, owed, linkedData, payment, balance, credit, status, pendingCharges, openReview, householdName }
-            : { member, available, data, linkedData, status, pendingCharges: { count: pendingCharges.count }, openReview, householdName };
+            ? { ...shared, owed, payment, balance, credit, pendingCharges, reopenedRefund, adjustments }
+            : { ...shared, pendingCharges: { count: pendingCharges.count } };
     }).filter(Boolean);
 
     // Sort: outstanding → partial → settled → credit (mirrors main.js:1964)
@@ -142,8 +174,8 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
     rows.forEach(r => { if (counts[r.status] !== undefined) counts[r.status]++; });
     counts.review = rows.filter(r => r.openReview).length;
 
-    // Count households with linked members
-    const linkedGroupCount = rows.filter(r => r.linkedData.length > 0).length;
+    // Count households of more than one member
+    const linkedGroupCount = rows.filter(r => r.householdMembers.length > 1).length;
     const needsCorrectionCount = rows.filter(r => !r.available).length;
 
     const filtered = filter === 'all' ? rows
@@ -195,7 +227,6 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
                             getAvailability={() => getFinancialAvailability
                                 ? getFinancialAvailability(row.member.id)
                                 : getHouseholdFinancialAvailability({ familyMembers, bills, payments, creditAdjustments, owedAdjustments }, row.member.id, { reopenedAdjustmentIds })}
-                            payments={payments}
                             readOnly={readOnly}
                             onRecordPayment={onRecordPayment}
                             onTextInvoice={onTextInvoice}
@@ -254,18 +285,106 @@ function BillBreakdownRow({ bill, annualShare }) {
     );
 }
 
-/** Check whether two member summaries from calculateAnnualSummary share the exact same bill set. */
-function hasSameBillSet(dataA, dataB) {
-    if (dataA.bills.length !== dataB.bills.length) return false;
-    const idsA = [...dataA.bills.map(b => b.bill.id)].sort();
-    const idsB = [...dataB.bills.map(b => b.bill.id)].sort();
-    return idsA.every((id, i) => id === idsB[i]);
+/** A labelled amount; the household header and the member rows use the same one. */
+function Figure({ label, value, tone }) {
+    return (
+        <div className="settlement-summary-box">
+            <span className="settlement-summary-label">{label}</span>
+            <span className={'settlement-summary-value' + (tone ? ' settlement-summary-' + tone : '')}>{value}</span>
+        </div>
+    );
+}
+
+/** Payment status from checked cents, for a household and for a member alike. */
+function statusOf({ balance, N }) {
+    return balance > 0 ? (N > 0 ? 'partial' : 'outstanding') : balance < 0 ? 'credit' : 'settled';
+}
+
+/** Owed / Paid / Balance. `credit` is passed for a household only: a member never holds one (ADR 0001). */
+function Figures({ owed, paid, balance, credit = 0 }) {
+    return (
+        <div className="settlement-summary-boxes">
+            <Figure label="Owed" value={formatAnnualSummaryCurrency(owed)} />
+            <Figure label="Paid" value={formatAnnualSummaryCurrency(paid)} />
+            {credit > 0
+                ? <Figure label="Credit" value={formatAnnualSummaryCurrency(credit)} tone="credit" />
+                : <Figure label="Balance" value={balance > 0 ? formatAnnualSummaryCurrency(balance) : 'Paid'} tone={balance > 0 ? 'balance' : 'paid'} />}
+        </div>
+    );
+}
+
+/** A label and an amount, in a member's breakdown or at the foot of the card. */
+function AmountLine({ label, value, className = '' }) {
+    return (
+        <div className={'settlement-breakdown-row' + (className ? ' ' + className : '')}>
+            <span>{label}</span>
+            <span className="settlement-amount">{value}</span>
+        </div>
+    );
+}
+
+/**
+ * One member of a household. Every member gets this same row, whoever the contact is.
+ * `solo` carries the card's own figures for a household of one, so its row can never
+ * contradict its header (a Credit, a carried balance or a refund is that person's).
+ */
+function MemberRow({ row, solo, isContact, open, onToggle }) {
+    const { member, bills, figures } = row;
+    const shown = figures && figures.ok !== false;
+    // Checked cents, like the household's pill, so the two can't round apart.
+    const pending = shown ? figures.cents.deferredCents / 100 : 0;
+    // A Credit is owned by the household (CONTEXT.md): a member who paid past their
+    // own share reads Settled, never Credit.
+    const rawStatus = shown ? statusOf(figures.cents) : null;
+    const status = solo ? solo.status : rawStatus === 'credit' ? 'settled' : rawStatus;
+    const billCount = bills.length + (bills.length === 1 ? ' bill' : ' bills');
+    const adjusted = shown && (figures.serviceCreditTotal > 0 || figures.billedChargeTotal > 0);
+    return (
+        <li className="settlement-member-row">
+            <div className="settlement-member-who">
+                <div className="settlement-avatar" aria-hidden="true">
+                    <MemberAvatar member={member} />
+                </div>
+                <div className="settlement-card-info">
+                    <div className="settlement-member-name">
+                        <strong>{member.name}</strong>
+                        {isContact && <span className="household-contact-tag">Contact</span>}
+                    </div>
+                    {shown ? (
+                        <button type="button" className="settlement-member-toggle" aria-expanded={open} onClick={onToggle}>
+                            {billCount} {'\u00b7'} {open ? 'hide breakdown' : 'show breakdown'}
+                            {' '}
+                            <span className="visually-hidden">for {member.name}</span>
+                            <span aria-hidden="true">{open ? ' \u25B4' : ' \u25BE'}</span>
+                        </button>
+                    ) : <span className="settlement-card-meta">{billCount}</span>}
+                </div>
+            </div>
+            {shown && (solo
+                ? <Figures owed={solo.owed} paid={solo.payment} balance={solo.balance} credit={solo.credit} />
+                : <Figures owed={figures.owed} paid={figures.grossPaid} balance={figures.balance} />)}
+            {figures && !shown && <span className="settlement-card-meta">{FINANCIAL_UNAVAILABLE}</span>}
+            {shown && status && <div className="settlement-member-status"><StatusBadge status={status} /></div>}
+            {shown && open && (
+                <div className="settlement-breakdown">
+                    {bills.length === 0
+                        ? <p className="settlement-breakdown-empty">No bills assigned</p>
+                        : bills.map(b => <BillBreakdownRow key={b.bill.id} bill={b.bill} annualShare={b.annualShare} />)}
+                    <AmountLine className="settlement-breakdown-total" label={'Total (' + member.name + ')'} value={formatAnnualSummaryCurrency(figures.grossOwed)} />
+                    {figures.serviceCreditTotal > 0 && <AmountLine label="Service credits" value={'\u2212' + formatAnnualSummaryCurrency(figures.serviceCreditTotal)} />}
+                    {figures.billedChargeTotal > 0 && <AmountLine label="Usage charges billed" value={formatAnnualSummaryCurrency(figures.billedChargeTotal)} />}
+                    {adjusted && <AmountLine className="settlement-breakdown-total" label={'Owed (' + member.name + ')'} value={formatAnnualSummaryCurrency(figures.owed)} />}
+                    {pending > 0 && <AmountLine label="Pending usage charges, not yet billed" value={formatAnnualSummaryCurrency(pending)} />}
+                </div>
+            )}
+        </li>
+    );
 }
 
 /** Keep held household context visible while withholding money and financial entry points. */
-function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability, payments, readOnly, onRecordPayment, onIssueRefund, onTextInvoice, onEmailInvoice, onGenerateShareLink, onManageShareLinks, onViewHistory, onAddCharge, onBillCharges }) {
+function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability, readOnly, onRecordPayment, onIssueRefund, onTextInvoice, onEmailInvoice, onGenerateShareLink, onManageShareLinks, onViewHistory, onAddCharge, onBillCharges }) {
     const [expanded, setExpanded] = useState(false);
-    const [linkedExpanded, setLinkedExpanded] = useState({});
+    const [openBreakdowns, setOpenBreakdowns] = useState({});
     const [paymentOpen, setPaymentOpen] = useState(false);
     const [paymentAmount, setPaymentAmount] = useState('');
     const [paymentMethod, setPaymentMethod] = useState('cash');
@@ -278,19 +397,22 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
     const [refundReason, setRefundReason] = useState('');
     const [refundError, setRefundError] = useState('');
 
-    function toggleLinkedBreakdown(memberId) {
-        setLinkedExpanded(prev => ({ ...prev, [memberId]: !prev[memberId] }));
-    }
-
-    const { member, available, data, combinedTotal, linkedData, payment, balance, credit, status, pendingCharges, openReview, householdName } = row;
+    const { member, available, householdMembers, owed, payment, balance, credit, status, pendingCharges, reopenedRefund, adjustments, openReview, title, subtitle } = row;
     const access = useFinancialAccess(getAvailability, member.id);
-    const hasLinked = linkedData.length > 0;
+    const many = householdMembers.length > 1;
     const hasPendingCharges = pendingCharges && pendingCharges.count > 0;
     // The checked dollar alias is positive exactly when canonical balance cents
     // are positive; every outstanding cent offers the existing payment action.
     const showPaymentAction = !readOnly && available && balance > 0;
-    // A household with a Credit can be refunded (#318); the refund is issued to the primary member.
-    const showRefundAction = !readOnly && available && credit > 0;
+    // A household with a Credit can be refunded (#318), to its contact. While a refund
+    // is reported not received the credit is that same money, so another refund waits
+    // until the report is resolved (ADR 0003). The service's own cap only leaves the
+    // reported amount out; it would still refund any other credit the household holds.
+    const refundWithheld = available && reopenedRefund.has;
+    const showRefundAction = !readOnly && available && credit > 0 && !refundWithheld;
+
+    // A household of one opens straight to its breakdown: its row repeats the header.
+    const isBreakdownOpen = id => openBreakdowns[id] ?? !many;
 
     /** Prefill the existing credit; submission still rechecks live household availability. */
     function openRefund() {
@@ -308,10 +430,14 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
         setRefundError('');
     }
 
+    // A report that arrives while the form is open closes it for good, so resolving
+    // the report cannot bring back an old amount and reason.
+    if (refundOpen && refundWithheld) cancelRefund();
+
     /** Guard the existing refund parser/cap without changing its amount or eligibility rules. */
     function handleIssueRefund(e) {
         e.preventDefault();
-        if (access.begin() === null) return;
+        if (access.begin() === null || refundWithheld) return;
         setRefundError('');
         const amt = Math.round((parseFloat(refundAmount) || 0) * 100) / 100;
         if (!amt || amt <= 0) {
@@ -364,7 +490,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                     amount: amt,
                     method: paymentMethod,
                     note: paymentNote,
-                    distribute: hasLinked && distribute
+                    distribute: many && distribute
                 });
             }
             setPaymentOpen(false);
@@ -387,27 +513,21 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
     }
 
     return (
-        <div role="region" aria-label={'Settlement for ' + member.name} className={'settlement-card settlement-card--' + status}>
-            {/* ── Card Header ─────────────────────────────────── */}
+        <div role="region" aria-label={'Settlement for ' + title} className={'settlement-card settlement-card--' + status}>
+            {/* The whole header toggles for a pointer; the button inside it is the
+                keyboard and screen-reader control, and its click bubbles to this handler. */}
             <div className="settlement-card-main" onClick={() => setExpanded(!expanded)}>
                 <div className="settlement-card-left">
-                    <div className="settlement-avatar">
-                        <MemberAvatar member={member} />
+                    <div className="settlement-avatars" aria-hidden="true">
+                        {householdMembers.map(m => (
+                            <div key={m.member.id} className="settlement-avatar"><MemberAvatar member={m.member} /></div>
+                        ))}
                     </div>
                     <div className="settlement-card-info">
-                        <div className="settlement-card-name-row">
-                            <strong>{member.name}</strong>
-                            {hasLinked && (
-                                <span className="settlement-linked-badge">+{linkedData.length}</span>
-                            )}
-                        </div>
-                        <span className="settlement-card-meta">
-                            {hasLinked
-                                ? (householdName ? householdName + ' household' : 'Household') + ' \u00b7 ' + (linkedData.length + 1) + ' members \u00b7 contact ' + member.name
-                                : 'Individual'}
-                        </span>
+                        <strong className="settlement-card-title">{title}</strong>
+                        <span className="settlement-card-meta">{subtitle}</span>
                         {available && hasPendingCharges && (
-                            <span className="settlement-card-pending" title="Deferred usage charges — not yet billed">
+                            <span className="settlement-card-pill settlement-card-pill--pending" title="Deferred usage charges — not yet billed">
                                 Pending charges: {formatAnnualSummaryCurrency(pendingCharges.total)}
                                 {' '}
                                 <span className="settlement-pending-count">
@@ -415,135 +535,60 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                                 </span>
                             </span>
                         )}
+                        {refundWithheld && (
+                            <span className="settlement-card-pill settlement-card-pill--reopened">
+                                <StatusGlyph status="credit" />
+                                {reopenedRefund.total === undefined ? 'Refund' : formatAnnualSummaryCurrency(reopenedRefund.total) + ' refund'} reported not received
+                            </span>
+                        )}
                     </div>
                 </div>
-                <div className="settlement-card-right">
-                    {/* Summary boxes */}
-                    {!available ? <FinancialUnavailable /> : <div className="settlement-summary-boxes">
-                        <div className="settlement-summary-box">
-                            <span className="settlement-summary-label">Annual</span>
-                            <span className="settlement-summary-value">{formatAnnualSummaryCurrency(combinedTotal)}</span>
-                        </div>
-                        <div className="settlement-summary-box">
-                            <span className="settlement-summary-label">Paid</span>
-                            <span className="settlement-summary-value settlement-summary-paid">{formatAnnualSummaryCurrency(payment)}</span>
-                        </div>
-                        {credit > 0 ? (
-                            <div className="settlement-summary-box">
-                                <span className="settlement-summary-label">Credit</span>
-                                <span className="settlement-summary-value settlement-summary-credit">{formatAnnualSummaryCurrency(credit)}</span>
-                            </div>
-                        ) : (
-                            <div className="settlement-summary-box">
-                                <span className="settlement-summary-label">Balance</span>
-                                <span className={'settlement-summary-value' + (balance > 0 ? ' settlement-summary-balance' : ' settled-zero')}>{balance > 0 ? formatAnnualSummaryCurrency(balance) : 'Paid'}</span>
-                            </div>
-                        )}
-                    </div>}
+                <div className="settlement-card-figures">
+                    {available ? <Figures owed={owed} paid={payment} balance={balance} credit={credit} /> : <FinancialUnavailable />}
+                </div>
+                <div className="settlement-card-status">
                     {available && <StatusBadge status={status} />}
                     {openReview && <StatusBadge status="review" />}
-                    <span className="settlement-expand-toggle">
-                        {expanded ? 'Hide details \u25B2' : 'Details \u25BC'}
-                    </span>
                 </div>
+                <button type="button" className="settlement-expand-toggle" aria-expanded={expanded}
+                    aria-label={(expanded ? 'Hide details for ' : 'Details for ') + title}>
+                    {expanded ? 'Hide details \u25B2' : 'Details \u25BC'}
+                </button>
             </div>
 
             {/* ── Expanded Detail ─────────────────────────────── */}
             {expanded && (
                 <div className="settlement-card-detail">
-                    {/* 1. The household contact's bill breakdown — always first */}
-                    {available && <div className="settlement-breakdown">
-                        <div className="settlement-breakdown-header">
-                            {'Bill Breakdown for ' + member.name}
-                            {hasLinked && <span className="household-contact-tag">Household contact</span>}
-                        </div>
-                        {data.bills.length === 0 ? (
-                            <p className="settlement-breakdown-empty">No bills assigned</p>
-                        ) : (
-                            <>
-                                {data.bills.map(b => (
-                                    <BillBreakdownRow key={b.bill.id} bill={b.bill} annualShare={b.annualShare} />
-                                ))}
-                                <div className="settlement-breakdown-row settlement-breakdown-total">
-                                    <span>Total ({member.name})</span>
-                                    <span>{formatAnnualSummaryCurrency(data.total)}</span>
-                                </div>
-                            </>
-                        )}
-                    </div>}
+                    <ul className="settlement-member-list" aria-label={'Members of ' + title}>
+                        {householdMembers.map(m => (
+                            <MemberRow key={m.member.id} row={m} solo={many ? null : row} isContact={many && m.member.id === member.id}
+                                open={isBreakdownOpen(m.member.id)}
+                                onToggle={() => setOpenBreakdowns(prev => ({ ...prev, [m.member.id]: !isBreakdownOpen(m.member.id) }))} />
+                        ))}
+                    </ul>
 
-                    {/* 2. The household's other members — shown after the contact's breakdown */}
-                    {hasLinked && (
-                        <div className="settlement-linked-section">
-                            <div className="settlement-section-label">Other Household Members</div>
-                            {linkedData.map(ls => {
-                                const childPayment = getPaymentTotalForMember(payments, ls.member.id);
-                                const childBalance = ls.total - childPayment;
-                                // A Credit is owned by the household (CONTEXT.md), and internal
-                                // imbalance between members is invisible to it: a linked member who
-                                // paid past their own share reads Settled, never Credit.
-                                const rawChildStatus = getPaymentStatus(ls.total, childPayment);
-                                const childStatus = rawChildStatus === 'credit' ? 'settled' : rawChildStatus;
-                                const isLinkedExpanded = !!linkedExpanded[ls.member.id];
-                                const sameBills = hasSameBillSet(data, ls);
-                                return (
-                                    <div key={ls.member.id} className="settlement-linked-row">
-                                        <div className="settlement-linked-member" role="button" aria-expanded={isLinkedExpanded} onClick={() => toggleLinkedBreakdown(ls.member.id)}>
-                                            <span className="child-indicator" aria-hidden="true"></span>
-                                            <div className="settlement-avatar settlement-avatar--sm">
-                                                <MemberAvatar member={ls.member} />
-                                            </div>
-                                            <strong>{ls.member.name}</strong>
-                                            {available && childStatus && <StatusBadge status={childStatus} />}
-                                            <span className="settlement-linked-toggle-hint" aria-hidden="true">
-                                                {isLinkedExpanded ? '\u25B2' : '\u25BC'}
-                                            </span>
-                                        </div>
-                                        {available && <div className="settlement-summary-boxes settlement-summary-boxes--linked">
-                                            <div className="settlement-summary-box">
-                                                <span className="settlement-summary-label">Annual</span>
-                                                <span className="settlement-summary-value">{formatAnnualSummaryCurrency(ls.total)}</span>
-                                            </div>
-                                            <div className="settlement-summary-box">
-                                                <span className="settlement-summary-label">Paid</span>
-                                                <span className="settlement-summary-value settlement-summary-paid">{formatAnnualSummaryCurrency(childPayment)}</span>
-                                            </div>
-                                            <div className="settlement-summary-box">
-                                                <span className="settlement-summary-label">Balance</span>
-                                                <span className={'settlement-summary-value' + (childBalance > 0 ? ' settlement-summary-balance' : ' settled-zero')}>{childBalance > 0 ? formatAnnualSummaryCurrency(childBalance) : 'Paid'}</span>
-                                            </div>
-                                        </div>}
-                                        {available && isLinkedExpanded && (
-                                            <div className="settlement-linked-breakdown">
-                                                {sameBills ? (
-                                                    <p className="settlement-same-bills-note">Same bills as {member.name}</p>
-                                                ) : (
-                                                    <>
-                                                        {ls.bills.map(b => (
-                                                            <BillBreakdownRow key={b.bill.id} bill={b.bill} annualShare={b.annualShare} />
-                                                        ))}
-                                                        <div className="settlement-breakdown-row settlement-breakdown-total">
-                                                            <span>Total ({ls.member.name})</span>
-                                                            <span>{formatAnnualSummaryCurrency(ls.total)}</span>
-                                                        </div>
-                                                    </>
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
+                    {/* What belongs to the household rather than to a member, then the total */}
+                    {available && adjustments.opening < 0 && (
+                        <AmountLine label="Credit carried from last year, off what is owed" value={'\u2212' + formatAnnualSummaryCurrency(-adjustments.opening)} />
+                    )}
+                    {available && adjustments.opening > 0 && (
+                        <AmountLine label="Balance carried from last year, added to what is owed" value={formatAnnualSummaryCurrency(adjustments.opening)} />
+                    )}
+                    {available && adjustments.disposed !== 0 && (
+                        <AmountLine label="Refunded or carried forward, out of what was paid" value={formatAnnualSummaryCurrency(adjustments.disposed)} />
+                    )}
+                    {available && (many || adjustments.opening !== 0 || adjustments.disposed !== 0) && (
+                        <AmountLine className="settlement-breakdown-grand-total"
+                            label={many ? 'Household total \u00b7 ' + householdMembers.length + ' members' : 'Total'}
+                            value={formatAnnualSummaryCurrency(owed) + ' owed \u00b7 ' + formatAnnualSummaryCurrency(payment) + ' paid \u00b7 '
+                                + (credit > 0 ? formatAnnualSummaryCurrency(credit) + ' credit'
+                                    : balance > 0 ? formatAnnualSummaryCurrency(balance) + ' balance' : 'settled')} />
                     )}
 
-                    {/* 3. Household / Individual Total */}
-                    {available && hasLinked && (
-                        <div className="settlement-breakdown">
-                            <div className="settlement-breakdown-row settlement-breakdown-grand-total">
-                                <span>Household Total</span>
-                                <span>{formatAnnualSummaryCurrency(combinedTotal)}</span>
-                            </div>
-                        </div>
+                    {!readOnly && refundWithheld && (
+                        <p className="settlement-refund-withheld">
+                            Issue Refund is not available while this household’s refund is reported not received. Resolve the report in Manage, under Refund Notices.
+                        </p>
                     )}
 
                     {/* Actions — primary + overflow menu */}
@@ -595,7 +640,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                                 Text Invoice
                             </button>
                         )}
-                        <ActionMenu label={'More actions for ' + member.name}>
+                        <ActionMenu label={'More actions for ' + title}>
                             {available && <ActionMenuItem onClick={() => onEmailInvoice && onEmailInvoice(member.id, balance <= 0)}>
                                 Email Invoice
                             </ActionMenuItem>}
@@ -623,7 +668,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                     )}
                 >
                     <p className="payment-dialog-for">
-                        For: <strong>{member.name}</strong>
+                        For: <strong>{title}</strong>
                         {balance > 0 && (
                             <span className="payment-dialog-balance">
                                 {' '}(Balance: {formatAnnualSummaryCurrency(balance)})
@@ -670,7 +715,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                             />
                         </div>
                     </div>
-                    {hasLinked && (
+                    {many && (
                         <div className="checkbox-item payment-distribute-option">
                             <input
                                 type="checkbox"
@@ -700,7 +745,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                     )}
                 >
                     <p className="payment-dialog-for">
-                        For: <strong>{member.name}</strong>
+                        For: <strong>{title}</strong>
                         <span className="payment-dialog-balance">
                             {' '}(Credit: {formatAnnualSummaryCurrency(credit)})
                         </span>
