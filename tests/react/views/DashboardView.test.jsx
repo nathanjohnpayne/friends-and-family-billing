@@ -233,6 +233,8 @@ describe('DashboardView', () => {
 
     // ──────────── Bill Charges → Charge Notice wiring (#320) ────────────
     describe('Bill Charges (Charge Notice)', () => {
+        const openAdjust = () => fireEvent.click(screen.getByRole('button', { name: /^Adjust / }));
+
         function renderWithDeferred() {
             const billDeferredCharges = vi.fn(() => ({
                 chargeNoticeId: 'cn_1',
@@ -263,7 +265,8 @@ describe('DashboardView', () => {
             renderWithDeferred();
             // Expand Bob's card and click Bill Charges
             fireEvent.click(screen.getByText('Bob').closest('.settlement-card-main'));
-            fireEvent.click(screen.getByText('Bill Charges'));
+            openAdjust();
+            fireEvent.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
             // The preview dialog opens
             expect(screen.getByText('Bill & Notify')).toBeInTheDocument();
             expect(screen.getByText('Roaming')).toBeInTheDocument();
@@ -272,7 +275,8 @@ describe('DashboardView', () => {
         it('confirming bills the charges and fires the Charge Notice issuance', () => {
             const { billDeferredCharges } = renderWithDeferred();
             fireEvent.click(screen.getByText('Bob').closest('.settlement-card-main'));
-            fireEvent.click(screen.getByText('Bill Charges'));
+            openAdjust();
+            fireEvent.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
             fireEvent.click(screen.getByText('Bill & Notify'));
 
             expect(billDeferredCharges).toHaveBeenCalledTimes(1);
@@ -311,7 +315,8 @@ describe('DashboardView', () => {
                 return Promise.resolve({ emailError: null });
             });
             await user.click(screen.getByText('Bob').closest('.settlement-card-main'));
-            await user.click(screen.getByText('Bill Charges'));
+            await user.click(screen.getByRole('button', { name: /^Adjust / }));
+            await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
             await user.click(screen.getByText('Bill & Notify'));
             expect(snapshotReadsAtIssuance).toBe(1);
             const opts = mockIssueChargeNotice.mock.calls[0][0];
@@ -327,7 +332,8 @@ describe('DashboardView', () => {
             const user = userEvent.setup();
             renderWithDeferred();
             await user.click(screen.getByText('Bob').closest('.settlement-card-main'));
-            await user.click(screen.getByText('Bill Charges'));
+            await user.click(screen.getByRole('button', { name: /^Adjust / }));
+            await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
             await user.click(screen.getByText('Bill & Notify'));
         }
 
@@ -387,7 +393,8 @@ describe('DashboardView', () => {
             });
             // Alice's household card carries the Bill Charges action (household-grain).
             fireEvent.click(screen.getByText('Alice & Carol').closest('.settlement-card-main'));
-            fireEvent.click(screen.getByText('Bill Charges'));
+            openAdjust();
+            fireEvent.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
             expect(screen.getByText('Carol roaming')).toBeInTheDocument(); // previewed in the dialog
             fireEvent.click(screen.getByText('Bill & Notify'));
             const arg = billDeferredCharges.mock.calls[0][0];
@@ -581,7 +588,8 @@ describe('deferred display integrity counts', () => {
         expect(screen.getByTestId('deferred-charges-indicator')).toHaveTextContent('Unavailable (2 charges)');
         const bob = within(screen.getByRole('region', { name: 'Settlement for Bob' }));
         await user.click(bob.getByText('Bob'));
-        expect(bob.getByRole('button', { name: 'Bill Charges' })).toBeEnabled();
+        await user.click(bob.getByRole('button', { name: 'Adjust Bob' }));
+        expect(screen.getByRole('menuitem', { name: /^Bill charges/ })).toBeEnabled();
     });
 });
 

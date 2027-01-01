@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import ActionMenu, { ActionMenuItem, ActionMenuSeparator, MENU_GUTTER, menuAlignment } from '@/app/components/ActionMenu.jsx';
+import userEvent from '@testing-library/user-event';
+import ActionMenu, { ActionMenuItem, ActionMenuSeparator, MENU_GUTTER, menuAlignment, menuSide } from '@/app/components/ActionMenu.jsx';
 
 function renderMenu(props = {}) {
     const onEdit = vi.fn();
@@ -160,5 +161,103 @@ describe('ActionMenu', () => {
             // is smaller than the start overflow (100 + 190 - 192 = 98).
             expect(box(100, 200)).toBe('end');
         });
+    });
+});
+
+describe('ActionMenu with a labelled trigger (#555)', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    function renderLabelled(onOne = vi.fn()) {
+        render(
+            <>
+                <ActionMenu label="Send to Reyes" triggerText="Send">
+                    <ActionMenuItem onClick={onOne}>One</ActionMenuItem>
+                    <ActionMenuItem onClick={() => {}}>Two</ActionMenuItem>
+                </ActionMenu>
+                <button type="button">After</button>
+            </>
+        );
+        return { onOne, trigger: screen.getByRole('button', { name: 'Send to Reyes' }), u: userEvent.setup() };
+    }
+    const item = name => screen.getByRole('menuitem', { name });
+
+    it('shows its text and focuses the first item on open', async () => {
+        const { trigger, u } = renderLabelled();
+        expect(trigger).toHaveTextContent('Send');
+        await u.click(trigger);
+        expect(item('One')).toHaveFocus();
+    });
+
+    it('moves with the arrow keys, Home and End, wrapping at both ends', async () => {
+        const { trigger, u } = renderLabelled();
+        trigger.focus();
+        await u.keyboard('{ArrowUp}');
+        expect(item('Two')).toHaveFocus();
+        await u.keyboard('{ArrowDown}');
+        expect(item('One')).toHaveFocus();
+        await u.keyboard('{ArrowUp}');
+        expect(item('Two')).toHaveFocus();
+        await u.keyboard('{Home}');
+        expect(item('One')).toHaveFocus();
+        await u.keyboard('{End}');
+        expect(item('Two')).toHaveFocus();
+    });
+
+    it('returns focus to the trigger on Escape', async () => {
+        const { trigger, u } = renderLabelled();
+        trigger.focus();
+        await u.keyboard('{ArrowDown}');
+        await u.keyboard('{Escape}');
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(trigger).toHaveFocus();
+    });
+
+    it('closes and focuses the trigger before the chosen item’s handler runs', async () => {
+        let focused;
+        const { trigger, u } = renderLabelled(vi.fn(() => { focused = document.activeElement; }));
+        await u.click(trigger);
+        await u.keyboard('{Enter}');
+        expect(focused).toBe(trigger);
+        expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('closes when Tab leaves it', async () => {
+        const { trigger, u } = renderLabelled();
+        await u.click(trigger);
+        await u.tab();
+        expect(item('Two')).toHaveFocus();
+        await u.tab();
+        expect(screen.getByRole('button', { name: 'After' })).toHaveFocus();
+        expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('opens above the trigger when it would not fit below', () => {
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 20, right: 100, top: 760, bottom: 790 });
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(160);
+        vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(844);
+        const { trigger } = renderLabelled();
+        fireEvent.click(trigger);
+        expect(screen.getByRole('menu')).toHaveAttribute('data-side', 'above');
+    });
+
+    it('chooses the side by the room left between the header and the tab bar', () => {
+        const side = (triggerTop, menuHeight = 160) => menuSide({
+            triggerTop, triggerBottom: triggerTop + 30, menuHeight, topLimit: 56, bottomLimit: 788
+        });
+        expect(side(400)).toBe('below');
+        expect(side(788 - 30 - 160 - MENU_GUTTER)).toBe('below');
+        expect(side(788 - 30 - 160 - MENU_GUTTER + 1)).toBe('above');
+        // Neither side fits: take the larger one.
+        expect(side(100, 900)).toBe('below');
+        expect(side(600, 900)).toBe('above');
+    });
+
+    it('leaves an icon menu alone: no focus move and no side', () => {
+        renderMenu();
+        fireEvent.click(screen.getByLabelText('Actions'));
+        expect(screen.getByRole('menuitem', { name: 'Edit' })).not.toHaveFocus();
+        expect(screen.getByRole('menu')).not.toHaveAttribute('data-side');
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+        expect(screen.getByRole('menu')).toBeInTheDocument();
     });
 });
