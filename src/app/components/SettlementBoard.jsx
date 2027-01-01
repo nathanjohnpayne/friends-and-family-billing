@@ -3,7 +3,7 @@
  * Port of updateSummary() from main.js:1914.
  */
 import { useState } from 'react';
-import { calculateAnnualSummary, getDeferredUsageChargeTotalForMember, getHouseholdFinancials, getHouseholdRecordedRefund, isLinkedToAnyone } from '../../lib/calculations.js';
+import { calculateAnnualSummary, getHouseholdFinancials, getHouseholdRecordedRefund, isLinkedToAnyone } from '../../lib/calculations.js';
 import { isActionableReview } from '../../lib/validation.js';
 import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
 import StatusBadge, { StatusGlyph } from './StatusBadge.jsx';
@@ -102,8 +102,7 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
         const householdMembers = familyMembers.filter(m => memberIds.includes(m.id) && summary[m.id]).map(m => ({
             member: m,
             bills: summary[m.id].bills,
-            figures: available ? getMemberFinancials(m, source) : null,
-            pending: available ? getDeferredUsageChargeTotalForMember(owedAdjustments, m.id) : 0
+            figures: available ? getMemberFinancials(m, source) : null
         }));
 
         // Household-grain credit (ADR 0001): Net Contribution = gross paid minus
@@ -330,8 +329,10 @@ function AmountLine({ label, value, className = '' }) {
  * contradict its header (a Credit, a carried balance or a refund is that person's).
  */
 function MemberRow({ row, solo, isContact, open, onToggle }) {
-    const { member, bills, figures, pending } = row;
+    const { member, bills, figures } = row;
     const shown = figures && figures.ok !== false;
+    // Checked cents, like the household's pill, so the two can't round apart.
+    const pending = shown ? figures.cents.deferredCents / 100 : 0;
     // A Credit is owned by the household (CONTEXT.md): a member who paid past their
     // own share reads Settled, never Credit.
     const rawStatus = shown ? statusOf(figures.cents) : null;

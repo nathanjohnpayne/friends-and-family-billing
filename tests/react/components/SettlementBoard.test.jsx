@@ -1145,6 +1145,13 @@ describe('SettlementBoard — households of peers (#554)', () => {
         expect(header('Tobi')).toEqual(withPending);
     });
 
+    it('prints a member\'s pending charges at the same cents as the household header', () => {
+        board({ owedAdjustments: [{ id: 'd1', memberId: 3, kind: 'usage_charge', status: 'deferred', amount: 0.015 }] });
+        expect(within(cardOf('Sam')).getByText(/Pending charges: \$0\.02/)).toBeInTheDocument();
+        expandCard('Sam');
+        expect(within(cardOf('Sam')).getByText('Pending usage charges, not yet billed').nextElementSibling).toHaveTextContent('$0.02');
+    });
+
     it('changing the contact moves only the tag', () => {
         const snapshot = () => ({ header: header('Tobi'), rows: ['Ada Okafor', 'Tobi Okafor', 'Zara Okafor'].map(name => figuresIn(memberRow(name))),
             tags: screen.getAllByText('Contact').map(n => n.closest('li').querySelector('strong').textContent) });
