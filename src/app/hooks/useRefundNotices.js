@@ -13,7 +13,7 @@ import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/fire
 import { db } from '../../lib/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useBillingData } from './useBillingData.js';
-import { joinPeers, tellPeers } from './hookPeers.js';
+import { joinPeers, readCurrent, shareChange, shareLoad } from './hookPeers.js';
 import { isRefundNotice, isActiveNotReceived } from '../../lib/refundNotice.js';
 
 /**
@@ -31,13 +31,13 @@ export function useRefundNotices() {
     // Only the latest load applies: a slow read for a year since left is dropped.
     const loadSeq = useRef(0);
 
-    const applyFromPeer = useCallback((message) => {
-        if (message.update) { setRefundNotices(message.update); return; }
-        if (message.items) setRefundNotices(message.items);
-        setError(message.error || null);
+    // `next` is a loaded list, or a function that applies one saved change.
+    const applyNext = useCallback((next) => {
+        setRefundNotices(next);
+        if (typeof next !== 'function') setError(null);
     }, []);
 
-    useEffect(() => (channel ? joinPeers(channel, applyFromPeer) : undefined), [channel, applyFromPeer]);
+    useEffect(() => (channel ? joinPeers(channel, applyNext) : undefined), [channel, applyNext]);
 
     const load = useCallback(async () => {
         const seq = ++loadSeq.current;
@@ -50,7 +50,7 @@ export function useRefundNotices() {
         setError(null);
         try {
             const col = collection(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes');
-            const snap = await getDocs(col);
+            const snap = await readCurrent(channel, () => getDocs(col));
             if (seq !== loadSeq.current) return;
             const items = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }))
@@ -61,15 +61,14 @@ export function useRefundNotices() {
                 return bTime - aTime;
             });
             setRefundNotices(items);
-            tellPeers(channel, { items }, applyFromPeer);
+            shareLoad(channel, items, applyNext);
         } catch (err) {
             console.error('Failed to load refund notices:', err);
             if (seq !== loadSeq.current) return;
             setError(err.message);
-            tellPeers(channel, { error: err.message }, applyFromPeer);
         }
         setLoading(false);
-    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyNext]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -83,12 +82,10 @@ export function useRefundNotices() {
         const docRef = doc(db, 'users', user.uid, 'billingYears', activeYear.id, 'disputes', noticeId);
         const resolutionRecord = { ...resolution, resolvedAt: serverTimestamp() };
         await setDoc(docRef, { resolution: resolutionRecord, updatedAt: serverTimestamp() }, { merge: true });
-        const update = prev => prev.map(n =>
+        shareChange(channel, prev => prev.map(n =>
             n.id === noticeId ? { ...n, resolution: resolutionRecord } : n
-        );
-        setRefundNotices(update);
-        tellPeers(channel, { update }, applyFromPeer);
-    }, [canLoad, user?.uid, activeYear?.id, channel, applyFromPeer]);
+        ), applyNext);
+    }, [canLoad, user?.uid, activeYear?.id, channel, applyNext]);
 
     const activeNotReceivedCount = refundNotices.filter(isActiveNotReceived).length;
 

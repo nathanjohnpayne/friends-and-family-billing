@@ -175,6 +175,34 @@ describe('ManageView strip counts', () => {
         expect(tabText('refunds')).toBe('Refund Notices');
     });
 
+    it('never lets a read from before a change undo it', async () => {
+        const stale = { docs: REQUESTS };
+        const fresh = { docs: REQUESTS.map(d => (d.id === 'n1' ? doc('n1', { ...d.data(), resolution: { type: 'resent' } }) : d)) };
+        // Mount effects run child first: the tab reads at once, and both of the strip's reads are slow.
+        const slow = [];
+        vi.mocked(getDocs).mockImplementationOnce(async () => stale)
+            .mockImplementationOnce(() => new Promise(resolve => slow.push(resolve)))
+            .mockImplementationOnce(() => new Promise(resolve => slow.push(resolve)))
+            .mockImplementation(async () => fresh);
+        renderManage('refunds');
+        await act(async () => {});
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Re-send Refund' })); });
+        expect(screen.queryByRole('button', { name: 'Re-send Refund' })).toBeNull();
+        await act(async () => { slow.forEach(resolve => resolve(stale)); });
+        expect(screen.queryByRole('button', { name: 'Re-send Refund' })).toBeNull();
+        expect(tabText('refunds')).toBe('Refund Notices');
+        expect(tabText('reviews')).toBe('Review Requests 3');
+    });
+
+    it('keeps a count that loaded when the tab under it fails to load', async () => {
+        const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.mocked(getDocs).mockImplementationOnce(async () => { throw new Error('denied'); });
+        renderManage('refunds');
+        await act(async () => {});
+        expect(tabText('refunds')).toBe('Refund Notices 1');
+        spy.mockRestore();
+    });
+
     it('brings the active tab into view when the strip scrolls', async () => {
         const rect = (left, right) => ({ left, right, top: 0, bottom: 0, width: right - left, height: 0 });
         const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
