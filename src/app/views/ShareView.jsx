@@ -4,15 +4,19 @@
  * Reads share token from URL, resolves via publicShares or Cloud Function,
  * renders member summary, bill tables, payment progress, payment methods.
  */
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { doc, getDoc, updateDoc, increment } from 'firebase/firestore';
 import { db } from '../../lib/firebase.js';
 import { hashToken } from '../../lib/validation.js';
 import { isShareTokenStale } from '../../lib/share.js';
+import { PUBLIC_MONEY, admitPublicShare, hasMoneyProtocol } from '../../lib/public-money-protocol.js';
 import { getPaymentMethodIcon, getPaymentMethodLabel, getInitials } from '../../lib/formatting.js';
 import { exactNumber, multiplyExact, divideExact, sumExact, rational, quantizeDollarsToCents } from '../../lib/money.js';
 import CompanyLogo from '../components/CompanyLogo.jsx';
 import Dialog from '../components/Dialog.jsx';
+
+/** How /resolveShareToken refuses a malformed, expired, revoked or removed link. */
+const LINK_REFUSED = [400, 403, 404];
 
 const STATUS_LABELS = { open: 'Open', in_review: 'In Review', resolved: 'Resolved', rejected: 'Rejected' };
 
@@ -162,12 +166,33 @@ function BillsCards({ bills, canDispute, onRequestReview }) {
     );
 }
 
+/** Stands in for every money section while a versioned response withholds them (ADR 0010). */
+function MoneyUnavailable({ loadFailed, retrying, onRetry }) {
+    return (
+        <section className="share-section share-unavailable" aria-label="Billing amounts">
+            <div role="status">
+                <h2 className="type-display">{loadFailed ? 'Unable to load billing amounts' : 'Financial data unavailable'}</h2>
+                <p>{loadFailed
+                    ? 'We couldn’t load current billing amounts. Please try again.'
+                    : 'We can’t show current billing amounts. Please contact the administrator.'}</p>
+            </div>
+            <button type="button" className="btn btn-sm btn-ink" disabled={retrying} onClick={onRetry}>Try again</button>
+        </section>
+    );
+}
+
 export default function ShareView() {
     const [carriedExpanded, setCarriedExpanded] = useState(true);
     const carriedPanelId = useId();
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [data, setData] = useState(null);
+    const [moneyState, setMoneyState] = useState(PUBLIC_MONEY.LEGACY);
+    const [rereading, setRereading] = useState(false);
+    // What outlives a single read: the newest read's number, so a late response is dropped;
+    // whether this view has seen the money protocol, after which an unmarked response can no
+    // longer show money; and the data on screen, whose history outlives a failed reread.
+    const view = useRef({ generation: 0, versioned: false, data: null });
     const [timedOut, setTimedOut] = useState(false);
     const [canRequestLink, setCanRequestLink] = useState(false);
     const [linkRequested, setLinkRequested] = useState(false);
@@ -179,7 +204,12 @@ export default function ShareView() {
         return () => clearTimeout(timer);
     }, []);
 
-    async function loadShareData() {
+    /**
+     * Load the page, or read the source again (`reread`) for Try again and after a Refund
+     * Notice response. Only a versioned view rereads. A reread skips the cache. When a
+     * versioned view cannot read, it shows no money and can try again.
+     */
+    async function loadShareData(reread = false) {
         const params = new URLSearchParams(window.location.search);
         const token = params.get('token');
         if (!token) {
@@ -188,6 +218,16 @@ export default function ShareView() {
             return;
         }
 
+        const generation = ++view.current.generation;
+        const isLatest = () => generation === view.current.generation;
+        // Today's traffic keeps its error page; a view that expects the protocol can try again.
+        const canRetry = () => reread || view.current.versioned;
+        const failedRead = err => {
+            if (!canRetry()) throw err;
+            console.error('Share page read error:', err);
+            return null;
+        };
+        if (reread) setRereading(true);
         try {
             const tokenHash = await hashToken(token);
             let shareData = null;
@@ -202,9 +242,15 @@ export default function ShareView() {
             // link or returns the expired/revoked/invalid message.
             let publicDoc = null;
             try {
-                publicDoc = await getDoc(doc(db, 'publicShares', tokenHash));
+                if (!reread) publicDoc = await getDoc(doc(db, 'publicShares', tokenHash));
             } catch (err) {
                 if (err.code !== 'permission-denied') throw err;
+            }
+            // A cached copy cannot prove that its versioned money is current (#671), so it
+            // counts as a cache miss. It only tells this view to expect the protocol.
+            if (publicDoc && publicDoc.exists() && hasMoneyProtocol(publicDoc.data())) {
+                view.current.versioned = true;
+                publicDoc = null;
             }
             let cacheValid = false;
             if (publicDoc && publicDoc.exists()) {
@@ -279,17 +325,22 @@ export default function ShareView() {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token })
-                });
-                if (!resp.ok) {
+                }).catch(failedRead);
+                // For a view that can retry, only a refused link is final.
+                if (resp && !resp.ok && (!canRetry() || LINK_REFUSED.includes(resp.status))) {
                     const errData = await resp.json().catch(() => ({}));
+                    if (!isLatest()) return;
                     setError(errData.error || 'This link is invalid or has been removed.');
                     if (errData.canRequestLink) setCanRequestLink(true);
                     setLoading(false);
                     return;
                 }
-                shareData = await resp.json();
+                shareData = resp && resp.ok ? await resp.json().catch(failedRead) : null;
             }
 
+            if (!isLatest()) return;
+            const admitted = admitPublicShare(shareData, { requireProtocol: view.current.versioned, previous: view.current.data });
+            shareData = admitted.data;
             const scopes = shareData.scopes || [];
             setShareCtx({
                 token,
@@ -301,11 +352,16 @@ export default function ShareView() {
                 canDispute: scopes.includes('disputes:create'),
                 canDisputeRead: scopes.includes('disputes:read')
             });
+            if (admitted.state !== PUBLIC_MONEY.LEGACY) view.current.versioned = true;
+            view.current.data = shareData;
+            setMoneyState(admitted.state);
             setData(shareData);
         } catch (err) {
+            if (!isLatest()) return;
             console.error('Share page error:', err);
             setError('Could not connect to the server. Please try again later.');
         }
+        setRereading(false);
         setLoading(false);
     }
 
@@ -377,9 +433,17 @@ export default function ShareView() {
     const billsSubtotal = householdBillsSubtotal([data.summary, ...(data.linkedMembers || [])].filter(Boolean));
     const serviceCreditTotal = data.serviceCredits?.items?.length ? (data.serviceCredits.total || 0) : 0;
 
+    const versioned = moneyState !== PUBLIC_MONEY.LEGACY;
+    const moneyWithheld = moneyState === PUBLIC_MONEY.UNAVAILABLE || moneyState === PUBLIC_MONEY.LOAD_FAILURE;
+
+    // While money is withheld, `data` holds only identity and history (admitPublicShare),
+    // so every money and payment section below is absent without a check of its own.
     return (
         <div className="share-page">
-            <ShareHeader data={data} />
+            {moneyWithheld && !data.memberName
+                ? <header className="share-header"><h1 className="type-display">Annual Billing Summary</h1></header>
+                : <ShareHeader data={data} />}
+            {moneyWithheld && <MoneyUnavailable loadFailed={moneyState === PUBLIC_MONEY.LOAD_FAILURE} retrying={rereading} onRetry={() => loadShareData(true)} />}
             {data.paymentSummary && <ShareLeadCallout ps={data.paymentSummary} year={data.year} carriedItems={data.carriedItems} billsSubtotal={billsSubtotal}
                 serviceCreditTotal={serviceCreditTotal} notApplied={householdNotApplied(billsSubtotal, data.paymentSummary, serviceCreditTotal, data.carriedItems)} carriedToggle={carriedToggle} />}
             {data.summary && <HouseholdBillsSection data={data} canDispute={shareCtx.canDispute} shareCtx={shareCtx} isSettled={isSettled} billsSubtotal={billsSubtotal} carriedToggle={carriedToggle} />}
@@ -393,7 +457,9 @@ export default function ShareView() {
             {data.paymentHistory && data.paymentHistory.payments && data.paymentHistory.payments.length > 0 && (
                 <PaymentHistorySection history={data.paymentHistory} />
             )}
-            {data.refundNotices && data.refundNotices.length > 0 && <RefundNoticesSection notices={data.refundNotices} shareCtx={shareCtx} />}
+            {data.refundNotices && data.refundNotices.length > 0 && (
+                <RefundNoticesSection notices={data.refundNotices} shareCtx={shareCtx} versioned={versioned} onResponded={versioned ? () => loadShareData(true) : undefined} />
+            )}
             {data.disputes && data.disputes.length > 0 && <DisputesSection disputes={data.disputes} shareCtx={shareCtx} />}
         </div>
     );
@@ -874,7 +940,7 @@ function PaymentHistorySection({ history }) {
     );
 }
 
-function RefundNoticesSection({ notices, shareCtx }) {
+function RefundNoticesSection({ notices, shareCtx, versioned, onResponded }) {
     return (
         <div className="share-section">
             <h2 className="type-display">Your Refunds</h2>
@@ -883,16 +949,29 @@ function RefundNoticesSection({ notices, shareCtx }) {
             </p>
             <div className="share-refunds-list">
                 {notices.map(n => (
-                    <RefundNoticeCard key={n.id} notice={n} shareCtx={shareCtx} />
+                    <RefundNoticeCard key={n.id} notice={n} shareCtx={shareCtx} versioned={versioned} onResponded={onResponded} />
                 ))}
             </div>
         </div>
     );
 }
 
-function RefundNoticeCard({ notice, shareCtx }) {
-    // Seed from the stored confirmation so a reloaded page reflects a past response.
-    const [confirmation, setConfirmation] = useState(notice.confirmation || null);
+/**
+ * The member's answer: the stored one, or the one just sent from this page. When a reread
+ * brings a different stored answer, that one wins; otherwise the answer just sent stays.
+ */
+function useStoredAnswer(stored) {
+    const [seen, setSeen] = useState(stored);
+    const [answer, setAnswer] = useState(stored);
+    if (stored !== seen) {
+        setSeen(stored);
+        setAnswer(stored);
+    }
+    return [answer, setAnswer];
+}
+
+function RefundNoticeCard({ notice, shareCtx, versioned, onResponded }) {
+    const [confirmation, setConfirmation] = useStoredAnswer(notice.confirmation || null);
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState(null);
     const created = notice.createdAt ? new Date(notice.createdAt).toLocaleDateString() : '';
@@ -912,6 +991,8 @@ function RefundNoticeCard({ notice, shareCtx }) {
                 throw new Error(errData.error || 'Could not record your response.');
             }
             setConfirmation(outcome === 'confirm' ? 'confirmed_by_member' : 'not_received');
+            // A response can change what the household owes, so read the money again.
+            if (onResponded) onResponded();
         } catch (err) {
             console.error('Refund confirmation error:', err);
             setSubmitError(err.message || 'Could not record your response. Please try again.');
@@ -929,7 +1010,8 @@ function RefundNoticeCard({ notice, shareCtx }) {
     return (
         <div className={'share-refund-item share-refund-item--' + stateKey}>
             <div className="share-refund-header">
-                <strong>{formatCurrency(notice.amount)}</strong>
+                {/* An unmarked payload keeps printing $0.00 for a missing amount until #676. */}
+                {(!versioned || notice.amount != null) && <strong>{formatCurrency(notice.amount)}</strong>}
                 {notice.method && <span className="share-refund-method">via {notice.method}</span>}
             </div>
             {created && <div className="share-refund-meta">Sent {created}</div>}
@@ -1017,7 +1099,7 @@ function ShareDisputeCard({ dispute, shareCtx }) {
     // Only seed from terminal decisions — 'requested' is the actionable state, not a decision.
     const initialDecision = dispute.userReview && dispute.userReview.state !== 'requested'
         ? dispute.userReview.state : null;
-    const [decision, setDecision] = useState(initialDecision);
+    const [decision, setDecision] = useStoredAnswer(initialDecision);
     const d = dispute;
     const label = STATUS_LABELS[d.status] || d.status;
     const created = d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '';
