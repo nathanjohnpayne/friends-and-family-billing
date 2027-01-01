@@ -137,8 +137,13 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
 
         // Refunds of this household with an active not-received report (ADR 0003). The
         // caller's reopened set decides; a closed year passes none.
-        const reopenedRefund = getHouseholdRecordedRefund(member,
-            creditAdjustments.filter(row => row && reopenedAdjustmentIds?.has(row.id)));
+        // The amount is projected like every other figure here, so the pill agrees with
+        // the credit the report re-opens.
+        const reopenedRows = creditAdjustments.filter(row => row && reopenedAdjustmentIds?.has(row.id));
+        const reopenedRefund = {
+            has: getHouseholdRecordedRefund(member, reopenedRows).has,
+            total: getHouseholdFinancials(member, { ...source, creditAdjustments: reopenedRows }).creditAdjustmentTotal
+        };
 
         // Recorded for the household, not for one member; listed above the total.
         const adjustments = available ? { opening: display.O, disposed: display.R } : null;

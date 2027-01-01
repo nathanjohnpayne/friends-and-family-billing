@@ -1211,6 +1211,15 @@ describe('SettlementBoard — households of peers (#554)', () => {
             expect(sam.getByRole('button', { name: 'Payment History' })).toBeInTheDocument();
         });
 
+        it('prints a reported refund at the cents the credit calculation uses', () => {
+            const odd = { ...paid, payments: [{ id: 'p3', memberId: 3, amount: 660 }], creditAdjustments: [{ ...refundRow, amount: 0.015 }] };
+            board(odd, reopened);
+            const before = getHouseholdFinancials(roster[2], { ...source, ...odd });
+            const after = getHouseholdFinancials(roster[2], { ...source, ...odd }, reopened);
+            expect(after.cents.balance).toBe(before.cents.balance - 2);
+            expect(within(cardOf('Sam')).getByText('$0.02 refund reported not received')).toBeInTheDocument();
+        });
+
         it('withholds it even when the household holds more credit than the reported refund', () => {
             board({ ...paid, payments: [{ id: 'p3', memberId: 3, amount: 900 }] }, reopened);
             expandCard('Sam');
