@@ -157,7 +157,7 @@ npm test
 # Playwright end-to-end tests against an E2E-mode build (Chromium)
 npm run test:e2e
 
-# Firestore security-rules tests on the emulator (needs Java 21+)
+# Firestore security-rules tests on the emulator (needs Java 25+)
 npm run test:rules
 
 # Verify an attested main artifact (direct trusted entrypoint)
@@ -178,7 +178,7 @@ Production builds run in isolated CI without deploy credentials. After provenanc
 | `npm run test:functions` | Node test runner over `tests/functions.test.js` (Cloud Functions logic) |
 | `npm run test:secrets` | Scan tracked files for committed API keys, OAuth tokens and private keys |
 | `npm run test:coverage` | Vitest with V8 coverage |
-| `npm run test:rules` | Firestore security-rules tests on the emulator (`scripts/test-rules.sh`, Java 21+) |
+| `npm run test:rules` | Firestore security-rules tests on the emulator (`scripts/test-rules.sh`, Java 25+) |
 | `npm run test:e2e` | Build with `VITE_E2E_MODE=true`, then run Playwright (Chromium) against it |
 | `npm run lint` | ESLint over the repo |
 | `npm run test:deploy` | Archive/config and fake-credential deployment security tests |

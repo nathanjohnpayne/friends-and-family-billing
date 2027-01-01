@@ -22,7 +22,7 @@ import tarfile
 REPOSITORY = "nathanjohnpayne/friends-and-family-billing"
 PROJECT = "friends-and-family-billing"
 WORKFLOW = "build-artifact.yml"
-CLI_VERSION = "15.34.2"
+CLI_VERSION = "16.0.1"
 HELPER_SHA256 = "d9bcfade8ffdac647dd7dbbeab799545749198ba63a3b2a9100d5b3cd7d4fbff"
 # Owner decision 2026-11-10: the deploy credential is the project's long-lived
 # deployer service-account key, a 1Password document in the Firebase vault

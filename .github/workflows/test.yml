@@ -35,14 +35,14 @@ jobs:
         run: npm test
 
       # Firestore security-rules suite (tests/rules/) against the emulator.
-      # The emulator is a JVM process (firebase-tools requires Java 21+);
+      # The emulator is a JVM process (firebase-tools 16 requires Java 25+);
       # scripts/test-rules.sh runs a pinned firebase-tools via npx when the
       # CLI is not already on PATH. No secrets: it uses a demo- project id.
       - name: Set up Java (Firestore emulator runtime)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
 
       - name: Firestore rules tests (emulator)
         run: npm run test:rules

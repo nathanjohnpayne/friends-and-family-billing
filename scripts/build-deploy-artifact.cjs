@@ -68,7 +68,7 @@ function build() {
   json('storage/firebase.json', { storage: { rules: 'storage.rules' } });
   write('storage/storage.rules', fs.readFileSync(path.join(source, 'storage.rules')));
   // Prove the actual pinned runtime delegate using source-only extraction.
-  command('npm', ['install', '--prefix', '/work/tooling', '--ignore-scripts', '--no-audit', '--no-fund', 'firebase-tools@15.34.2'], '/work');
+  command('npm', ['install', '--prefix', '/work/tooling', '--ignore-scripts', '--no-audit', '--no-fund', 'firebase-tools@16.0.1'], '/work');
   command('node', ['-e', fs.readFileSync('/input/scripts/check-functions-discovery.cjs', 'utf8'), path.join(bundle, 'functions/source'), '/work/tooling/node_modules/firebase-tools/lib/bin/firebase.js'], '/work');
   const hashes = {};
   function hashTree(directory) {
@@ -80,7 +80,7 @@ function build() {
     }
   }
   hashTree(bundle);
-  json('metadata.json', { schema: 3, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '15.34.2', functionsSdk: FUNCTIONS_SDK, files: hashes });
+  json('metadata.json', { schema: 3, repository: 'nathanjohnpayne/friends-and-family-billing', sourceSha: process.env.SOURCE_SHA, firebaseCli: '16.0.1', functionsSdk: FUNCTIONS_SDK, files: hashes });
   const name = 'ffb-deploy-' + process.env.SOURCE_SHA + '.tar';
   // Explicit file entries avoid ./ names and directory metadata portability.
   command('tar', ['--format=ustar', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-cf', '/output/' + name, ...Object.keys(hashes).sort(), 'metadata.json'], bundle);

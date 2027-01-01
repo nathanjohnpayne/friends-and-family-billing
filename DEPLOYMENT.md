@@ -23,7 +23,7 @@ A separate runner, with no checkout or candidate execution, attests the successf
 
 ## Verify first, deploy one target
 
-Install trusted global tools separately from this repository: Git, GitHub CLI, Python3 supporting `-I -S`, Node24 at `/opt/homebrew/opt/node@24/bin/node`, Firebase CLI **15.34.2**, 1Password CLI and the canonical `~/.local/bin/op-firebase-deploy`. The entrypoint pins the canonical helper's reviewed bytes. Updating any pin requires review; do not edit the canonical helper in a consumer repository or use an `npx` fallback.
+Install trusted global tools separately from this repository: Git, GitHub CLI, Python3 supporting `-I -S`, Node24 at `/opt/homebrew/opt/node@24/bin/node`, Firebase CLI **16.0.1**, 1Password CLI and the canonical `~/.local/bin/op-firebase-deploy`. The entrypoint pins the canonical helper's reviewed bytes. Updating any pin requires review. An archive records the Firebase CLI version it was built with, so after the pin moves, only revisions built under the new pin can be deployed. Do not edit the canonical helper in a consumer repository or use an `npx` fallback.
 
 For a successful main artifact at the exact approved revision:
 
@@ -326,7 +326,7 @@ brew install --cask 1password-cli
 
 # Firebase CLI
 brew install node@24
-npm install -g firebase-tools@15.34.2
+npm install -g firebase-tools@16.0.1
 
 # Google Cloud SDK
 brew install google-cloud-sdk
