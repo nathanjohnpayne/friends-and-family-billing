@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Owner-run cleanup for #464: delete the `rawToken` field from existing shareTokens
- * documents. New links never store it. See DEPLOYMENT.md § Clear stored raw share tokens.
+ * Owner-run cleanup for #464 and #747: delete the two stored copies of a usable share
+ * link, `rawToken` in shareTokens documents and `settings.invoiceShareUrl` in billing
+ * years. The app no longer stores either. See DEPLOYMENT.md § Clear stored raw share tokens.
  *
  *   node scripts/clear-raw-share-tokens.cjs --project <project-id>           # dry run
  *   node scripts/clear-raw-share-tokens.cjs --project <project-id> --apply   # write
@@ -19,23 +20,23 @@ function fromFunctions(name) {
 }
 
 /**
- * Walk every shareTokens document in ID order and delete `rawToken` where it is present.
+ * Walk every document of a query in ID order and delete `field` where it is present.
  * Each write is an update of that one field, so it cannot create a document.
  * @returns {Promise<{ scanned: number, found: number, cleared: number, gone: number }>}
  *   `gone` counts documents deleted by someone else between the read and the write.
  */
-async function clearRawShareTokens(db, { apply = false, pageSize = PAGE_SIZE, counts = {} } = {}) {
+async function clearField(source, field, { apply = false, pageSize = PAGE_SIZE, counts = {} } = {}) {
   const { FieldPath, FieldValue } = fromFunctions('firebase-admin/firestore');
   Object.assign(counts, { scanned: 0, found: 0, cleared: 0, gone: 0 });
-  const page = db.collection('shareTokens').orderBy(FieldPath.documentId()).select('rawToken').limit(pageSize);
+  const page = source.orderBy(FieldPath.documentId()).select(field).limit(pageSize);
   let last = null;
   for (;;) {
     const snap = await (last ? page.startAfter(last) : page).get();
-    const stored = snap.docs.filter((doc) => Object.hasOwn(doc.data(), 'rawToken'));
+    const stored = snap.docs.filter((doc) => doc.get(field) !== undefined);
     counts.scanned += snap.docs.length;
     counts.found += stored.length;
     if (apply) {
-      const results = await Promise.allSettled(stored.map((doc) => doc.ref.update({ rawToken: FieldValue.delete() })));
+      const results = await Promise.allSettled(stored.map((doc) => doc.ref.update({ [field]: FieldValue.delete() })));
       let failure = null;
       for (const result of results) {
         if (result.status === 'fulfilled') counts.cleared += 1;
@@ -47,6 +48,16 @@ async function clearRawShareTokens(db, { apply = false, pageSize = PAGE_SIZE, co
     if (snap.docs.length < pageSize) return counts;
     last = snap.docs[snap.docs.length - 1];
   }
+}
+
+/** The raw token of every share link created before #464. */
+function clearRawShareTokens(db, options) {
+  return clearField(db.collection('shareTokens'), 'rawToken', options);
+}
+
+/** The link the Invoicing tab saved before #747, in every user's billing years, archived ones included. */
+function clearSavedInvoiceLinks(db, options) {
+  return clearField(db.collectionGroup('billingYears'), 'settings.invoiceShareUrl', options);
 }
 
 function parseArgs(argv) {
@@ -77,24 +88,32 @@ async function main(argv, { connect = connectFirestore, log = console.log, logEr
   const emulator = process.env.FIRESTORE_EMULATOR_HOST;
   log('Project: ' + options.project + (emulator ? ' (emulator at ' + emulator + ')' : ''));
   log('Mode: ' + (options.apply ? 'apply' : 'dry run, nothing is written'));
-  const counts = {};
+  const tokens = {};
+  const years = {};
   const report = () => {
-    log('Documents read: ' + (counts.scanned || 0));
-    log('With a stored raw token: ' + (counts.found || 0));
-    if (options.apply) {
-      log('Cleared: ' + (counts.cleared || 0));
-      log('Deleted by someone else meanwhile: ' + (counts.gone || 0));
+    for (const [read, stored, counts] of [
+      ['Share tokens read: ', 'With a stored raw token: ', tokens],
+      ['Billing years read: ', 'With a saved share link: ', years]
+    ]) {
+      log(read + (counts.scanned || 0));
+      log(stored + (counts.found || 0));
+      if (options.apply) {
+        log('Cleared: ' + (counts.cleared || 0));
+        log('Deleted by someone else meanwhile: ' + (counts.gone || 0));
+      }
     }
   };
   try {
-    await clearRawShareTokens(connect(options.project), { apply: options.apply, counts });
+    const db = connect(options.project);
+    await clearRawShareTokens(db, { apply: options.apply, counts: tokens });
+    await clearSavedInvoiceLinks(db, { apply: options.apply, counts: years });
   } catch (err) {
     report();
     logError('Failed before finishing: ' + safeMessage(err));
     return 1;
   }
   report();
-  if (!options.apply && counts.found > 0) log('Run again with --apply to clear them.');
+  if (!options.apply && tokens.found + years.found > 0) log('Run again with --apply to clear them.');
   return 0;
 }
 
@@ -104,7 +123,7 @@ function connectFirestore(projectId) {
   return getFirestore(initializeApp({ projectId }, 'clear-raw-share-tokens'));
 }
 
-module.exports = { clearRawShareTokens, main };
+module.exports = { clearRawShareTokens, clearSavedInvoiceLinks, main };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

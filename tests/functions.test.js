@@ -1689,7 +1689,7 @@ describe('client and Functions agree on the carried-credit formula (#688)', () =
 
 const crypto = require('node:crypto');
 const { requestShareLink, submitDisputeDecision } = require(path.join(FUNCTIONS_DIR, 'index'));
-const { clearRawShareTokens, main: clearRawShareTokensMain } = require('../scripts/clear-raw-share-tokens.cjs');
+const { clearRawShareTokens, clearSavedInvoiceLinks, main: clearRawShareTokensMain } = require('../scripts/clear-raw-share-tokens.cjs');
 
 const RAW_TOKEN = 'ab'.repeat(32);
 const RAW_TOKEN_HASH = crypto.createHash('sha256').update(RAW_TOKEN).digest('hex');
@@ -1823,35 +1823,41 @@ describe('submitDisputeDecision reopened email (#464)', () => {
     }
 });
 
-/** shareTokens as the cleanup script sees it: ordered, paged, and updated one field at a time. */
-function fakeShareTokens(initial, { beforeUpdate = () => {} } = {}) {
+/** shareTokens and billing years as the cleanup script sees them: ordered, paged, and updated one field at a time. */
+function fakeShareTokens(initial, { beforeUpdate = () => {}, years = {} } = {}) {
     const docs = new Map(Object.entries(structuredClone(initial)));
+    const yearDocs = new Map(Object.entries(structuredClone(years)));
     const reads = [];
     const updates = [];
-    const query = (state) => ({
-        orderBy: () => query(state),
-        select: (...fields) => query({ ...state, fields }),
-        limit: (limit) => query({ ...state, limit }),
-        startAfter: (snap) => query({ ...state, after: snap.id }),
+    const read = (stored, field) => field.split('.').reduce((value, key) => value?.[key], stored);
+    const query = (state, docs) => ({
+        orderBy: () => query(state, docs),
+        select: (...fields) => query({ ...state, fields }, docs),
+        limit: (limit) => query({ ...state, limit }, docs),
+        startAfter: (snap) => query({ ...state, after: snap.id }, docs),
         get: async () => {
             reads.push(state);
             const ids = [...docs.keys()].sort().filter((id) => !state.after || id > state.after).slice(0, state.limit);
             return { docs: ids.map((id) => {
                 const stored = docs.get(id);
-                const data = Object.fromEntries(state.fields.filter((f) => f in stored).map((f) => [f, stored[f]]));
-                return { id, data: () => data, ref: { update: async (fields) => {
+                return { id, get: (field) => { assert.ok(state.fields.includes(field)); return read(stored, field); }, ref: { update: async (fields) => {
                     beforeUpdate(id, docs);
                     if (!docs.has(id)) throw Object.assign(new Error('No document to update: shareTokens/' + id), { code: 5 });
                     updates.push(id);
                     for (const [key, value] of Object.entries(fields)) {
                         assert.ok(value.isEqual(FieldValue.delete()), 'the script may only delete fields');
-                        delete docs.get(id)[key];
+                        const parents = key.split('.');
+                        const last = parents.pop();
+                        delete (parents.length ? read(docs.get(id), parents.join('.')) : docs.get(id))[last];
                     }
                 } } };
             }) };
         }
     });
-    return { docs, reads, updates, db: { collection: (name) => { assert.equal(name, 'shareTokens'); return query({}); } } };
+    return { docs, yearDocs, reads, updates, db: {
+        collection: (name) => { assert.equal(name, 'shareTokens'); return query({}, docs); },
+        collectionGroup: (name) => { assert.equal(name, 'billingYears'); return query({}, yearDocs); }
+    } };
 }
 
 describe('clear-raw-share-tokens script (#464)', () => {
@@ -1880,7 +1886,7 @@ describe('clear-raw-share-tokens script (#464)', () => {
         assert.deepEqual(result.projects, ['demo-x']);
         assert.match(result.text, /Project: demo-x/);
         assert.match(result.text, /dry run/);
-        assert.match(result.text, /Documents read: 9\nWith a stored raw token: 6/);
+        assert.match(result.text, /Share tokens read: 9\nWith a stored raw token: 6/);
         assert.deepEqual(fake.updates, []);
         assert.deepEqual(Object.fromEntries(fake.docs), docs);
     });
@@ -1936,6 +1942,39 @@ describe('clear-raw-share-tokens script (#464)', () => {
             assert.ok(!result.text.includes(key));
             if (data.rawToken) assert.ok(!result.text.includes(data.rawToken));
         }
+    });
+
+    const LINK = 'https://example.com/share.html?token=' + 'ef'.repeat(32);
+    const YEARS = {
+        'users/a/billingYears/2025': { label: '2025', status: 'archived', rev: 4, settings: { emailSubject: 'Old', invoiceShareUrl: LINK } },
+        'users/a/billingYears/2026': { label: '2026', status: 'open', rev: 7, settings: { emailSubject: 'Now' } },
+        'users/b/billingYears/2026': { label: '2026', status: 'open', settings: { invoiceShareUrl: '', paymentMethods: [{ id: 'pm' }] } },
+        'users/c/billingYears/2026': { label: '2026', status: 'open' }
+    };
+
+    it('clears only the saved invoice link from every billing year, and a second run finds nothing (#747)', async () => {
+        const fake = fakeShareTokens({}, { years: YEARS });
+        assert.deepEqual(await clearSavedInvoiceLinks(fake.db, { apply: true, pageSize: 2 }), { scanned: 4, found: 2, cleared: 2, gone: 0 });
+        const expected = structuredClone(YEARS);
+        for (const year of Object.values(expected)) delete year.settings?.invoiceShareUrl;
+        assert.deepEqual(Object.fromEntries(fake.yearDocs), expected);
+        assert.deepEqual(await clearSavedInvoiceLinks(fake.db, { apply: true, pageSize: 2 }), { scanned: 4, found: 0, cleared: 0, gone: 0 });
+    });
+
+    it('counts tokens and saved links separately, and a dry run changes neither (#747)', async () => {
+        const fake = fakeShareTokens(seed(3), { years: YEARS });
+        const dry = await run(['--project', 'demo-x'], fake);
+        assert.match(dry.text, /With a stored raw token: 2\nBilling years read: 4\nWith a saved share link: 2\nRun again with --apply/);
+        assert.deepEqual(Object.fromEntries(fake.yearDocs), YEARS);
+        const applied = await run(['--project', 'demo-x', '--apply'], fake);
+        assert.equal(applied.code, 0);
+        assert.match(applied.text, /With a stored raw token: 2\nCleared: 2\n[^]*With a saved share link: 2\nCleared: 2\n/);
+        assert.ok(!(dry.text + applied.text).includes('token='));
+    });
+
+    it('asks for --apply when only a saved link is left (#747)', async () => {
+        const result = await run(['--project', 'demo-x'], fakeShareTokens({}, { years: YEARS }));
+        assert.match(result.text, /Run again with --apply/);
     });
 
     it('requires an explicit project and rejects anything it does not know', async () => {

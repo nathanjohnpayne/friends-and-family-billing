@@ -122,7 +122,7 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 ├── specs/                         # Feature specifications and acceptance criteria
 ├── scripts/
 │   ├── check-no-public-secrets.mjs  # Secret scanning (runs as part of npm test)
-│   ├── clear-raw-share-tokens.cjs   # Owner-run cleanup of stored raw share tokens (DEPLOYMENT.md)
+│   ├── clear-raw-share-tokens.cjs   # Owner-run cleanup of stored raw share tokens and saved links (DEPLOYMENT.md)
 │   └── ci/                        # CI enforcement scripts
 ├── rules/                         # Repository-level binding constraints
 ├── plans/                         # Feature rollout and migration plans

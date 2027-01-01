@@ -325,17 +325,84 @@ describe('household integrity consumer contract', () => {
         expect(JSON.stringify(setDoc.mock.calls)).not.toContain('synthetic-token');
     });
 
-    it('withholds a held invoice preview and copy/send entry points but allows selecting a valid sibling', async () => {
+    const TEMPLATE = { emailMessage: 'Your summary: %share_link%', emailSubject: 'Invoice' };
+    const shownLink = () => document.querySelector('.template-preview-url')?.textContent ?? null;
+    const previewHtml = () => document.querySelector('.template-preview-body').innerHTML;
+    const choose = (user, id) => user.selectOptions(screen.getByRole('combobox', { name: 'Preview member' }), id);
+
+    it('keeps an invoice preview link with its own member, in the preview and the test email, and never saves it (#747)', async () => {
         const user = userEvent.setup();
-        control.state.settings.invoiceShareUrl = 'https://example.com/existing';
-        control.held.add(1);
+        vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+        control.state.settings = TEMPLATE;
         mount(<InvoicingTab />);
         await user.click(screen.getByRole('button', { name: 'Preview' }));
-        expect(screen.getByRole('status')).toHaveTextContent('Financial data unavailable');
+        await user.click(screen.getByRole('button', { name: 'Generate share link' }));
+        await waitFor(() => expect(shownLink()).toContain('token=synthetic-token'));
+        expect(previewHtml()).toContain('token=synthetic-token');
+
+        await choose(user, '2');
+        expect(shownLink()).toBeNull();
+        expect(screen.getByRole('button', { name: 'Generate share link' })).toBeEnabled();
+        expect(previewHtml()).not.toContain('token=');
+        await user.click(screen.getByRole('button', { name: 'Send test email' }));
+        await user.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(queueEmail).toHaveBeenCalledTimes(1));
+        expect(queueEmail.mock.calls[0][0].body).not.toContain('token=');
+
+        await choose(user, '1');
+        expect(shownLink()).toContain('token=synthetic-token');
+        expect(control.state.service.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('does not carry an invoice preview link into another billing year (#747)', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+        const view = mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        await user.click(screen.getByRole('button', { name: 'Generate share link' }));
+        await waitFor(() => expect(shownLink()).toContain('token='));
+        control.state = { ...control.state, activeYear: { id: '2027', label: '2027', status: 'open' } };
+        view.rerender(<MemoryRouter><ToastProvider><InvoicingTab /></ToastProvider></MemoryRouter>);
+        expect(shownLink()).toBeNull();
+    });
+
+    it('ignores a link saved in the settings by an earlier version (#747)', async () => {
+        const user = userEvent.setup();
+        control.state.settings = { ...TEMPLATE, invoiceShareUrl: 'https://example.com/share.html?token=saved' };
+        mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        expect(shownLink()).toBeNull();
+        expect(previewHtml()).not.toContain('saved');
+    });
+
+    it('uses a link made in Manage Links for its member only, without saving it (#747)', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+        mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        await user.click(screen.getByRole('button', { name: 'Manage' }));
+        const dialog = within(screen.getByRole('dialog'));
+        await user.click(dialog.getByRole('button', { name: 'New Link' }));
+        await user.click(dialog.getByRole('button', { name: 'Generate & Copy Link' }));
+        await waitFor(() => expect(shownLink()).toBe('https://example.com/share'));
+        await choose(user, '2');
+        expect(shownLink()).toBeNull();
+        expect(control.state.service.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('withholds a held invoice preview and copy/send entry points but allows selecting a valid sibling', async () => {
+        const user = userEvent.setup();
+        const view = mount(<InvoicingTab />);
+        await user.click(screen.getByRole('button', { name: 'Preview' }));
+        await user.click(screen.getByRole('button', { name: 'Generate share link' }));
+        await screen.findByRole('button', { name: 'Copy' });
+        control.held.add(1);
+        view.rerender(<MemoryRouter><ToastProvider><InvoicingTab /></ToastProvider></MemoryRouter>);
+        expect(screen.getByText('Financial data unavailable')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Send test email' })).not.toBeInTheDocument();
         await user.selectOptions(screen.getByRole('combobox', { name: 'Preview member' }), '2');
-        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        expect(screen.queryByText('Financial data unavailable')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Send test email' })).toBeEnabled();
         expect(queueEmail).not.toHaveBeenCalled();
     });
@@ -350,6 +417,7 @@ describe('household integrity consumer contract', () => {
             await user.click(menu ? screen.getByRole('menuitem', { name: entry }) : alice.getByRole('button', { name: entry }));
             await user.click(screen.getByRole('button', { name: action }));
             expect(control.state.service.createShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 1, billingYearId: '2026' }));
+            expect(control.state.service.updateSettings).not.toHaveBeenCalled(); // the link is not saved (#747)
         });
 
     it('issues a Charge Notice with the billing service link creator (#643)', async () => {
