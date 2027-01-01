@@ -12,26 +12,10 @@ import { isYearReadOnly } from '../../../lib/validation.js';
 import EmptyState from '../../components/EmptyState.jsx';
 import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from '../../components/ActionMenu.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import Icon from '../../components/Icon.jsx';
 import { MemberAvatar, firstNameOf } from '../../components/MemberIdentity.jsx';
 import { groupHouseholds } from './householdGroups.js';
 import { EditHouseholdDialog, MoveMemberDialog } from './HouseholdDialogs.jsx';
-
-/** Lucide icons (ISC), inlined like the other icons. */
-const ICONS = {
-    pencil: <><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></>,
-    plus: <path d="M5 12h14M12 5v14" />,
-    users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
-    trash: <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6" />
-};
-
-function Icon({ name }) {
-    return (
-        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="14" height="14" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            {ICONS[name]}
-        </svg>
-    );
-}
 
 const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 

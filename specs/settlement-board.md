@@ -15,6 +15,8 @@ Covers the settlement board component for tracking household payment status, the
 - `tests/react/components/ServiceCreditDialog.test.jsx`
 - `tests/react/components/PaymentHistoryDialog.test.jsx`
 - `tests/react/views/BillsTab.test.jsx`
+- `tests/react/views/BillsTab.service.test.jsx`
+- `tests/e2e/bills.spec.js`
 - `tests/react/views/DashboardView.test.jsx`
 
 ## Acceptance Criteria
@@ -106,23 +108,22 @@ Covers the settlement board component for tracking household payment status, the
 
 ### BillsTab — Issue Service Credit (#321)
 
-- Each bill's action menu shows an "Issue Service Credit" item when not read-only; it is hidden when the year is read-only. (A Service Credit is bill-level, so its entry point lives on the bill, the closest precedent to where bills are managed.)
+- Each bill's action menu shows an "Issue service credit…" item when not read-only and the bill has at least one member; it is hidden when the year is read-only. (A Service Credit is bill-level, so its entry point lives on the bill, the closest precedent to where bills are managed.)
 - Clicking it opens a `ServiceCreditDialog` scoped to that bill (its member list filtered to the bill's assigned members). On submit it records the credit via `service.recordServiceCredit({ billId, amount, reason, incurredDate, memberId? })` and shows a confirmation toast. The bill is unchanged (Option B).
 
 ### BillsTab View
 
-- Renders bill count in the header (e.g., "Bills (1)").
-- Renders bill cards with name and formatted amount (e.g., "$100.00 / month").
-- Shows annualized cost summary and split summary with member count.
-- Shows "+ Add Bill" button when the year is open; hides it when read-only.
-- Read-only years show "View History" in the action menu but hide mutation actions (Convert, Edit Website, Remove Bill).
-- Add Bill composer opens with name and amount inputs; calls `service.addBill` on submit; shows validation error when addBill throws.
-- Expand split section to show member checkboxes; toggling a checkbox calls `service.toggleBillMember`.
-- Delete confirmation dialog appears on "Remove Bill"; calls `service.removeBill` on confirm.
-- Shows empty state ("No bills yet") when no bills exist.
-- Action menu shows "Open Website" when a bill has a website URL, "Convert to Annual/Monthly" frequency toggle, and "Edit Website"/"Add Website" options.
-- Frequency conversion dialog shows current and target frequency, and calls `service.updateBill` with converted values on confirm.
-- Website edit dialog shows URL input and calls `service.updateBill` on save.
+- The header reads "Bills" with a count line, "N bills · $X a year across M members · <year>": the sum of every bill's annualized amount, and the members on at least one bill (that clause is left out when there are none). With no bills it reads "No bills yet".
+- "Add bill" shows when the year is open and is hidden when read-only. It opens the composer (name, amount, Monthly / Annual, optional website); `service.addBill` is called on submit, a refusal shows inline and keeps the input, and focus returns to "Add bill" when the composer closes.
+- Each bill is a card with its logo, name, website host, cadence line ("Billed monthly · annualized ≈ …" or "Billed annually · monthly equivalent ≈ …") and amount as entered. Clicking a card's text edits nothing.
+- Figures on a card use thousands separators and are otherwise the calculations' own (two decimals; per person is the annualized amount over the member count, divided by 12 for a monthly bill).
+- In an open year a pencil opens an inline form for name and amount. Only the fields changed from what the form opened with are sent, in one `service.updateBill` call; nothing is sent when nothing changed. A refusal shows beside the form and keeps what was typed. Save, Cancel and Escape return focus to the pencil. The service alone decides which amounts are accepted.
+- The split row shows up to four member avatars and "+N", the member count and the per-person amount (or "No members assigned yet"). "Edit split" opens a checkbox per member; each tick calls `service.toggleBillMember` at once, and "Done" closes the grid. Read-only years have no "Edit split".
+- The action menu holds, in order: View history, Issue service credit…, Convert to annual / monthly, Add / Edit website, Open website (http(s) websites only), Upload / Replace logo, Remove logo (uploaded logos only) and, after a separator, Remove bill…. Read-only years keep View history and Open website only. The menu takes focus, moves with the arrow keys and returns focus to its trigger.
+- Frequency conversion confirms the current and target frequency and amount, then calls `service.updateBill` with the converted values.
+- The website dialog calls `service.updateBill` on save; a refusal keeps it open with the error.
+- "Remove bill…" confirms, calls `service.removeBill`, and moves focus to the "Bills" heading.
+- With no bills the empty state reads "No bills yet".
 
 ### DashboardView
 

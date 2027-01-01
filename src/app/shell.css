@@ -1579,7 +1579,9 @@ img, svg { display: block; max-width: 100%; }
 
 /* Wireframe .ico-btn.ghost: no outline until hovered, focused or open. */
 .member-row-actions .icon-btn:not(:hover, :focus-visible),
-.member-row-actions .action-menu-trigger:not(:hover, :focus-visible, [aria-expanded="true"]) {
+.member-row-actions .action-menu-trigger:not(:hover, :focus-visible, [aria-expanded="true"]),
+.bill-card-actions .icon-btn:not(:hover, :focus-visible),
+.bill-card-actions .action-menu-trigger:not(:hover, :focus-visible, [aria-expanded="true"]) {
     background: transparent;
     border-color: transparent;
 }
@@ -1604,7 +1606,8 @@ img, svg { display: block; max-width: 100%; }
 .members-explainer svg { flex: 0 0 auto; margin-top: 2px; }
 
 /* The open composer is the one thing being worked on (wireframe .composer). */
-.member-composer {
+.member-composer,
+.bill-composer {
     border-color: var(--color-accent);
     box-shadow: 0 0 0 3px var(--color-focus-ring);
 }
@@ -1670,16 +1673,6 @@ img, svg { display: block; max-width: 100%; }
     .member-row-actions { gap: 0; }
 }
 
-.editable {
-    cursor: pointer;
-    border-bottom: 1px dashed transparent;
-    transition: border-color 0.15s;
-}
-
-.editable:hover {
-    border-bottom-color: var(--color-primary);
-}
-
 .inline-edit-input {
     padding: 2px 8px;
     border: 1px solid var(--color-text);
@@ -1699,27 +1692,18 @@ img, svg { display: block; max-width: 100%; }
     background: var(--color-surface);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-card, 12px);
-    padding: var(--space-3, 16px);
+    padding: 14px var(--space-3, 16px);
 }
 
-.bill-header-main {
-    margin-bottom: var(--space-2, 8px);
-}
-
-.bill-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: var(--space-2, 8px);
-}
-
-.bill-header-left {
-    flex: 1;
-    min-width: 0;
-    display: flex;
+/* Wireframe .bill-head: logo, name and cadence, amount, pencil and menu. */
+.bill-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: var(--space-2, 8px);
+    gap: 12px;
 }
+
+.bill-head--editing { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
 
 .bill-logo-container {
     flex-shrink: 0;
@@ -1795,75 +1779,137 @@ img, svg { display: block; max-width: 100%; }
     100% { background-position: -200% 0; }
 }
 
-.bill-title {
+.bill-name {
+    margin: 0;
+    font-family: inherit;
+    font-size: 0.875rem;
     font-weight: 600;
-    font-size: 0.9rem;
+    overflow-wrap: anywhere;
 }
 
-.bill-header-right {
-    text-align: right;
-    flex-shrink: 0;
+.bill-meta {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
 }
 
 .bill-amount {
-    font-weight: 700;
-    font-size: 0.9rem;
+    font-size: 1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
 }
 
-.bill-derived-amount {
+.bill-amount span {
     font-size: 0.75rem;
-    color: var(--color-text-muted);
-    margin-top: 2px;
+    font-weight: 400;
+    color: var(--color-text-secondary);
 }
 
-.bill-split-section {
-    border-top: 1px solid var(--color-border-light);
-    padding-top: var(--space-2, 8px);
-}
-
-.bill-split-collapsed {
+.bill-card-actions {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2, 8px);
+    gap: 6px;
 }
 
-.split-summary-text {
+/* The split row: who is on the bill, what each pays, and Edit split at the end. */
+.bill-split {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--color-border-light);
+}
+
+.bill-split > .btn { margin-left: auto; }
+
+.bill-split-avatars { display: flex; align-items: center; gap: 8px; }
+
+.bill-avatar-stack { display: flex; }
+
+.bill-avatar-stack .settlement-avatar {
+    width: 22px;
+    height: 22px;
+    box-shadow: 0 0 0 2px var(--color-surface);
+}
+
+.bill-avatar-stack .settlement-avatar + .settlement-avatar { margin-left: -2px; }
+
+.bill-avatar-stack .settlement-avatar-initials { font-size: 0.55rem; }
+
+.bill-avatar-more,
+.bill-split-text {
     font-size: 0.8rem;
     color: var(--color-text-secondary);
 }
 
-.split-header-row {
-    display: flex;
+.bill-split-title { font-size: 0.8rem; }
+
+.bill-split-grid {
+    flex-basis: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 12px;
+}
+
+.bill-split-grid .checkbox-item label { min-width: 0; overflow-wrap: anywhere; }
+
+/* Composer (wireframe .composer): name, amount, frequency; website on its own row. */
+.bill-composer-fields {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: var(--space-2, 8px);
+    gap: 10px;
+    margin-bottom: 10px;
 }
 
-.split-header {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--color-text);
+.bill-composer-fields .composer-input { width: 100%; min-width: 0; }
+
+.bill-composer-website { grid-column: 1 / -1; }
+
+.bill-edit { min-width: 0; }
+
+.bill-edit-fields {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
 }
 
-.btn-link {
-    background: none;
-    border: none;
-    color: var(--color-primary);
-    font-size: 0.8rem;
-    cursor: pointer;
-    padding: 0;
-    font-weight: 500;
+.bill-edit-fields .composer-input { width: 100%; min-width: 0; }
+
+.bill-edit-foot { justify-content: flex-end; }
+
+@media (max-width: 900px) {
+    .bill-composer-fields { grid-template-columns: 1fr 1fr; }
+    .bill-split-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.btn-link:hover {
-    text-decoration: underline;
-}
+/* Wireframe phone: the amount moves under the name, pencil and menu take their own
+   line, and Edit split keeps its row beside the avatars. */
+@media (max-width: 640px) {
+    .bill-composer-fields,
+    .bill-edit-fields { grid-template-columns: minmax(0, 1fr); }
 
-.member-checkboxes {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1, 4px);
+    .bill-head { grid-template-columns: auto minmax(0, 1fr); }
+    .bill-logo-cell { align-self: start; }
+    .bill-amount { grid-column: 2; text-align: left; }
+    .bill-card-actions { grid-column: 1 / -1; justify-content: flex-end; gap: 0; }
+    .bill-card-actions .icon-btn,
+    .bill-card-actions .action-menu-trigger { width: 44px; height: 44px; }
+
+    .bill-split { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+    .bill-split > .btn { grid-column: 2; grid-row: 1; min-height: 44px; padding-left: 16px; padding-right: 16px; }
+    .bill-split-avatars,
+    .bill-split-title { grid-column: 1; grid-row: 1; }
+    .bill-split-text { grid-column: 1 / -1; grid-row: 2; }
+    .bill-split-grid { grid-column: 1 / -1; }
+    .bill-split-grid .checkbox-item { min-height: 32px; }
+
+    .bill-composer .composer-input,
+    .bill-edit .composer-input { min-height: 44px; }
 }
 
 .checkbox-item {
