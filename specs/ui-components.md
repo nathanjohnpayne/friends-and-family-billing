@@ -89,8 +89,17 @@ Covers shared, reusable UI components and contexts used across the application: 
 
 ### NavBar
 
-- Renders brand ("FFB"), nav links (Dashboard, Manage, Settings), user email, and Sign Out button.
+- Renders the brand link, the Dashboard, Manage and Settings links (a navigation landmark named "Main"), the year pill and the user menu, which holds Sign Out. The menu button is named "Account menu for <name>" at every width.
+- The year pill shows the active year and its lifecycle status in words (Open, Settling, Closed or Archived; a year without a status reads Open), with a dot that only repeats the status. It is absent until a year has loaded.
 - Marks the current route's link as active with `aria-current="page"`.
+- At 600 px and below the top links are hidden and `TabBar` (a landmark named "Main tab bar", rendered by `AppShell` after the page content) shows the same three links fixed to the bottom, padded by the safe-area inset. The page, focus scrolling and toasts clear it. The wordmark shortens to "FFB" at 700 px and below, and the user name drops at 900 px and below.
+
+### ManageView
+
+- Renders the five tabs (landmark "Manage sections") with counts: Members, Bills, Review Requests (open plus in review) and Refund Notices (active not-received reports). Invoicing has none.
+- A count is drawn only when positive: it is omitted while its list is loading, when it failed to load and when it is empty.
+- The request counts come from `useDisputes` and `useRefundNotices`, whose mounted instances share loads and changes (`hookPeers.js`), so the strip follows the tab under it.
+- When the strip scrolls, the active tab is brought fully into view without scrolling the page.
 
 ### PaymentHistoryDialog
 
@@ -109,7 +118,7 @@ Covers shared, reusable UI components and contexts used across the application: 
 
 ### ToastContext
 
-- `showToast(message, { kind })` displays a toast message; `kind` is `'success'` (default, `role="status"`, polite) or `'failure'` (the Outstanding-red variant, `role="alert"`, assertive). Failure messages still say what failed, so colour is never the only cue.
+- `showToast(message, { kind })` displays a toast message; `kind` is `'success'` (default, `role="status"`, polite) or `'failure'` (the Outstanding-red variant, `role="alert"`, assertive). Failure messages still say what failed, so colour is never the only cue. Long messages wrap; on a phone the toast spans the width above the tab bar.
 - Auto-dismisses after 3 seconds.
 - Can be manually dismissed via a dismiss button.
 - Replaces the previous toast when a new `showToast` call is made.

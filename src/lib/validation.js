@@ -26,6 +26,15 @@ export function isValidE164(phone) {
 }
 
 /**
+ * A Review Request still awaiting the administrator: open or in review.
+ * @param {{ status?: string }|null|undefined} request
+ * @returns {boolean}
+ */
+export function isActionableReview(request) {
+    return !!request && (request.status === 'open' || request.status === 'in_review');
+}
+
+/**
  * @param {string} status
  * @returns {string}
  */
