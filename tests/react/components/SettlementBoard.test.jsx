@@ -1102,6 +1102,18 @@ describe('SettlementBoard — households of peers (#554)', () => {
         expect(zara.getByText('Owed (Zara Okafor)').nextElementSibling.textContent).toBe(figuresIn(memberRow('Zara Okafor'))[0]);
     });
 
+    it('gives every member row a status, Settled when Service Credits leave them owing nothing', () => {
+        const ada = calculateAnnualSummary(roster, source.bills)[roster[0].id].total;
+        for (const payments of [[], [{ id: 'pa', memberId: roster[0].id, amount: 10 }]]) {
+            board({ payments, owedAdjustments: [{ id: 'sc9', memberId: roster[0].id, kind: 'service_credit', status: 'active', amount: ada }] });
+            expandCard('Tobi');
+            expect(figuresIn(memberRow('Ada Okafor'))[0]).toBe(money(0));
+            expect(within(memberRow('Ada Okafor')).getByText('Settled')).toBeInTheDocument();
+            expect(within(memberRow('Tobi Okafor')).getByText('Outstanding')).toBeInTheDocument();
+            cleanup();
+        }
+    });
+
     it('adds up: member rows and the household’s carried line make the household total', () => {
         board();
         expandCard('Tobi');
@@ -1220,6 +1232,19 @@ describe('SettlementBoard — households of peers (#554)', () => {
             expect(screen.getByRole('dialog', { name: 'Issue Refund' })).toBeInTheDocument();
             view.rerender(<SettlementBoard {...props} {...reopened} />);
             expect(screen.queryByRole('dialog')).toBeNull();
+            // Resolving the report offers the action again; it does not reopen the form.
+            view.rerender(<SettlementBoard {...props} />);
+            expect(screen.queryByRole('dialog')).toBeNull();
+            expect(screen.getByRole('button', { name: 'Issue Refund' })).toBeInTheDocument();
+        });
+
+        it('still says where to resolve the report when a billed charge has used up the credit', () => {
+            board({ ...paid, owedAdjustments: [{ id: 'u9', memberId: 3, kind: 'usage_charge', status: 'billed', amount: 500 }] }, reopened);
+            expandCard('Sam');
+            const sam = within(cardOf('Sam'));
+            expect(header('Sam')[2]).not.toBe('Paid');
+            expect(sam.getByText(/refund reported not received$/)).toBeInTheDocument();
+            expect(sam.getByText(/Resolve the report in Manage, under Refund Notices/)).toBeInTheDocument();
         });
 
         it('does not touch another household, nor a refund that was cancelled', () => {

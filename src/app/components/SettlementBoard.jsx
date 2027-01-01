@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { calculateAnnualSummary, getDeferredUsageChargeTotalForMember, getHouseholdFinancials, getHouseholdRecordedRefund, isLinkedToAnyone } from '../../lib/calculations.js';
 import { isActionableReview } from '../../lib/validation.js';
 import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
-import StatusBadge, { StatusGlyph, getPaymentStatus } from './StatusBadge.jsx';
+import StatusBadge, { StatusGlyph } from './StatusBadge.jsx';
 import ActionMenu, { ActionMenuItem } from './ActionMenu.jsx';
 import CompanyLogo from './CompanyLogo.jsx';
 import { getHouseholdMemberIds, getHouseholdName } from '../../lib/household.js';
@@ -127,9 +127,7 @@ export default function SettlementBoard({ familyMembers, bills, payments, credit
         // bill breakdown keeps each bill's own amount (Option B).
         const { owed, credit } = financials;
         const balance = financials.balance;
-        const status = !available ? 'unavailable' : financials.cents.balance > 0
-            ? (financials.cents.N > 0 ? 'partial' : 'outstanding')
-            : financials.cents.balance < 0 ? 'credit' : 'settled';
+        const status = available ? statusOf(financials.cents) : 'unavailable';
 
         // Deferred Usage Charges (#317) — household-grain pending count/total.
         // These are NOT-YET-DUE and deliberately excluded from balance/status above.
@@ -292,6 +290,11 @@ function Figure({ label, value, tone }) {
     );
 }
 
+/** Payment status from checked cents, for a household and for a member alike. */
+function statusOf({ balance, N }) {
+    return balance > 0 ? (N > 0 ? 'partial' : 'outstanding') : balance < 0 ? 'credit' : 'settled';
+}
+
 /** Owed / Paid / Balance. `credit` is passed for a household only: a member never holds one (ADR 0001). */
 function Figures({ owed, paid, balance, credit = 0 }) {
     return (
@@ -325,7 +328,7 @@ function MemberRow({ row, solo, isContact, open, onToggle }) {
     const shown = figures && figures.ok !== false;
     // A Credit is owned by the household (CONTEXT.md): a member who paid past their
     // own share reads Settled, never Credit.
-    const rawStatus = shown ? getPaymentStatus(figures.owed, figures.grossPaid) : null;
+    const rawStatus = shown ? statusOf(figures.cents) : null;
     const status = solo ? solo.status : rawStatus === 'credit' ? 'settled' : rawStatus;
     const billCount = bills.length + (bills.length === 1 ? ' bill' : ' bills');
     const adjusted = shown && (figures.serviceCreditTotal > 0 || figures.billedChargeTotal > 0);
@@ -399,8 +402,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
     // until the report is resolved (ADR 0003). The service's own cap only leaves the
     // reported amount out; it would still refund any other credit the household holds.
     const refundWithheld = available && reopenedRefund.has;
-    const canRefund = !readOnly && available && credit > 0;
-    const showRefundAction = canRefund && !refundWithheld;
+    const showRefundAction = !readOnly && available && credit > 0 && !refundWithheld;
 
     // A household of one opens straight to its breakdown: its row repeats the header.
     const isBreakdownOpen = id => openBreakdowns[id] ?? !many;
@@ -420,6 +422,10 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
         setRefundReason('');
         setRefundError('');
     }
+
+    // A report that arrives while the form is open closes it for good, so resolving
+    // the report cannot bring back an old amount and reason.
+    if (refundOpen && refundWithheld) cancelRefund();
 
     /** Guard the existing refund parser/cap without changing its amount or eligibility rules. */
     function handleIssueRefund(e) {
@@ -572,7 +578,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                                     : balance > 0 ? formatAnnualSummaryCurrency(balance) + ' balance' : 'settled')} />
                     )}
 
-                    {canRefund && refundWithheld && (
+                    {!readOnly && refundWithheld && (
                         <p className="settlement-refund-withheld">
                             Issue Refund is not available while this household’s refund is reported not received. Resolve the report in Manage, under Refund Notices.
                         </p>
@@ -719,7 +725,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                 </Dialog>
             )}
 
-            {refundOpen && available && !refundWithheld && (
+            {refundOpen && available && (
                 <Dialog
                     onClose={cancelRefund}
                     title="Issue Refund"
