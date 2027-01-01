@@ -76,4 +76,19 @@ describe('EmailVerificationNotice', () => {
         act(() => reportVerificationSend(false));
         expect(screen.getByText(/when you signed up/i)).toBeInTheDocument();
     });
+
+    it('names the address and holds the button while the resend runs', async () => {
+        let finish;
+        mockSendEmailVerification.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+        render(<EmailVerificationNotice user={{ uid: 'u1', email: 'a@example.com', emailVerified: false }} />);
+
+        const region = screen.getByRole('region', { name: 'Email verification' });
+        expect(region).toHaveTextContent('Your email address (a@example.com) isn’t verified yet. You need a verified address to send invoices and notices by email from the app.');
+
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Resend verification email' }));
+        expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled();
+
+        await act(async () => { finish(); });
+        expect(screen.getByRole('button', { name: 'Resend verification email' })).toBeEnabled();
+    });
 });
