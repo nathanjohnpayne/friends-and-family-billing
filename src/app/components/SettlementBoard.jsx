@@ -396,7 +396,8 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
     const showPaymentAction = !readOnly && available && balance > 0;
     // A household with a Credit can be refunded (#318), to its contact. While a refund
     // is reported not received the credit is that same money, so another refund waits
-    // until the report is resolved (ADR 0003); the service refuses it too.
+    // until the report is resolved (ADR 0003). The service's own cap only leaves the
+    // reported amount out; it would still refund any other credit the household holds.
     const refundWithheld = available && reopenedRefund.has;
     const canRefund = !readOnly && available && credit > 0;
     const showRefundAction = canRefund && !refundWithheld;
