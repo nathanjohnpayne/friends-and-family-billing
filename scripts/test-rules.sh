@@ -2,13 +2,13 @@
 # `npm run test:rules` — boots the Firestore emulator and runs the security-rules
 # suite (tests/rules/, vitest.rules.config.mjs) against the local firestore.rules.
 #
-# Needs a Java 21+ runtime (the Firestore emulator is a JVM process) and the
+# Needs a Java 25+ runtime (the Firestore emulator is a JVM process) and the
 # Firebase CLI. Uses `firebase` from PATH when present, otherwise runs a pinned
 # firebase-tools via npx. Extra arguments are forwarded to vitest, e.g.
 #   npm run test:rules -- -t "mailQueue"
 set -euo pipefail
 
-JAVA_MIN_MAJOR=21
+JAVA_MIN_MAJOR=25
 
 java_major() {
   local banner
@@ -23,14 +23,14 @@ java_ok() {
 }
 
 # macOS ships a /usr/bin/java stub that fails when run, and Homebrew's openjdk
-# kegs are not on PATH by default, so probe for a runnable JDK 21+.
+# kegs are not on PATH by default, so probe for a runnable JDK 25+.
 if ! java_ok; then
   original_path="$PATH"
   for candidate in \
     "${JAVA_HOME:-}/bin" \
     "$(/usr/libexec/java_home -v "${JAVA_MIN_MAJOR}+" 2>/dev/null || true)/bin" \
-    /opt/homebrew/opt/openjdk@21/bin /opt/homebrew/opt/openjdk/bin \
-    /usr/local/opt/openjdk@21/bin /usr/local/opt/openjdk/bin; do
+    /opt/homebrew/opt/openjdk@25/bin /opt/homebrew/opt/openjdk/bin \
+    /usr/local/opt/openjdk@25/bin /usr/local/opt/openjdk/bin; do
     if [ -x "${candidate}/java" ]; then
       PATH="${candidate}:${original_path}"
       export PATH
@@ -40,7 +40,7 @@ if ! java_ok; then
     fi
   done
   if ! java_ok; then
-    echo "test-rules: no Java ${JAVA_MIN_MAJOR}+ runtime found; the Firestore emulator requires one (e.g. brew install openjdk@21)." >&2
+    echo "test-rules: no Java ${JAVA_MIN_MAJOR}+ runtime found; the Firestore emulator requires one (e.g. brew install openjdk@25)." >&2
     exit 1
   fi
 fi
@@ -48,7 +48,7 @@ fi
 if command -v firebase >/dev/null 2>&1; then
   FIREBASE=(firebase)
 else
-  FIREBASE=(npx --yes firebase-tools@15)
+  FIREBASE=(npx --yes firebase-tools@16.0.1)
 fi
 
 cmd="vitest run --config vitest.rules.config.mjs"

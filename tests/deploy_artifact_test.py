@@ -70,7 +70,7 @@ def archive(path, changes=None, extra=None, metadata_changes=None, schema=1, rem
     files.update(changes or {})
     for name in removed:
         del files[name]
-    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "15.34.2", "functionsSdk": "7.4.1" if schema == 3 else "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
+    metadata = {"schema": schema, "repository": deploy.REPOSITORY, "sourceSha": SHA, "firebaseCli": "16.0.1", "functionsSdk": "7.4.1" if schema == 3 else "7.4.0", "files": {k: deploy.digest(v) for k, v in files.items()}}
     metadata.update(metadata_changes or {})
     files["metadata.json"] = json.dumps(metadata).encode()
     with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
@@ -204,7 +204,7 @@ class ArtifactBoundary(unittest.TestCase):
                     if '-p' in argv:
                         return '24'
                     if '--version' in argv:
-                        return '15.34.2'
+                        return '16.0.1'
                     if 'api' in argv:
                         return json.dumps([{'workflow_runs': [{'id': 1, 'head_sha': SHA, 'head_branch': 'main', 'event': 'push', 'conclusion': 'success', 'status': 'completed'}]}])
                     if 'download' in argv:
@@ -379,7 +379,7 @@ class ArtifactBoundary(unittest.TestCase):
                     if '-p' in argv:
                         return '24'
                     if '--version' in argv:
-                        return '15.34.2'
+                        return '16.0.1'
                     if 'api' in argv:
                         events.append('workflow')
                         runs = [] if failure == 'workflow' else [{'id': 1, 'head_sha': SHA, 'head_branch': 'main', 'event': 'push', 'conclusion': 'success', 'status': 'completed'}]
@@ -610,7 +610,10 @@ class ArtifactBoundary(unittest.TestCase):
                     pass
 
     def test_real_pinned_cli_discovers_manifest_without_candidate_import_or_spawn(self):
-        node = Path(shutil.which('node') or '/opt/homebrew/opt/node@24/bin/node')
+        # Deploys always run the fixed Node24, whatever `node` is first on PATH.
+        node = Path('/opt/homebrew/opt/node@24/bin/node')
+        if not node.exists():
+            node = Path(shutil.which('node') or node)
         cli = Path(os.environ.get('FFB_TEST_FIREBASE_CLI', '/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js'))
         if not node.exists() or not cli.exists():
             self.skipTest('Runtime delegate proof also runs in the isolated production build')

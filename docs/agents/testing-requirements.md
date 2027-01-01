@@ -36,7 +36,7 @@ npm run test:e2e       # Playwright end-to-end tests (builds first, serves at :4
 npm run test:rules     # boots the Firestore emulator via firebase emulators:exec and runs tests/rules/
 ```
 
-It needs a Java 21+ runtime (`scripts/test-rules.sh` probes Homebrew's keg-only `openjdk@21` on macOS) and the Firebase CLI (uses `firebase` on PATH, otherwise a pinned `firebase-tools` via npx). CI runs it in `.github/workflows/test.yml`. Every rules change needs a deny case for the forbidden access and an allow case for the legitimate client flow.
+It needs a Java 25+ runtime (`scripts/test-rules.sh` probes Homebrew's keg-only `openjdk@25` on macOS) and the Firebase CLI (uses `firebase` on PATH, otherwise a pinned `firebase-tools` via npx). CI runs it in `.github/workflows/test.yml`. Every rules change needs a deny case for the forbidden access and an allow case for the legitimate client flow.
 
 ## Mocking policy
 
