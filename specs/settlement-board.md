@@ -9,6 +9,8 @@ Covers the settlement board component for tracking household payment status, the
 ## Test Coverage
 
 - `tests/react/components/SettlementBoard.test.jsx`
+- `tests/react/components/ActionMenu.test.jsx`
+- `tests/e2e/settlement-actions.spec.js`
 - `tests/react/components/UsageChargeDialog.test.jsx`
 - `tests/react/components/ServiceCreditDialog.test.jsx`
 - `tests/react/components/PaymentHistoryDialog.test.jsx`
@@ -22,7 +24,7 @@ Covers the settlement board component for tracking household payment status, the
 - Renders nothing when there are no family members.
 - Renders a "Settlement Board" header with filter chips (All, Outstanding, Partial, Settled, Credit, Open review), each with a count.
 - Shows "Linked Groups N" count in the filter bar when households with linked members exist.
-- Shows one card per household, keyed by the household contact; an individual is a household of one (#554). A card is titled "Lindqvist household" from the stored household name or the contact's surname (`getHouseholdName`), by its members' first names ("Alice & Carol") when neither exists, and by the member's own name for an individual. That title also names the card's region, its "More actions" menu and the "For:" line of its payment and refund dialogs.
+- Shows one card per household, keyed by the household contact; an individual is a household of one (#554). A card is titled "Lindqvist household" from the stored household name or the contact's surname (`getHouseholdName`), by its members' first names ("Alice & Carol") when neither exists, and by the member's own name for an individual. That title also names the card's region, its Send and Adjust menus and the "For:" line of its payment and refund dialogs.
 - Displays "Outstanding" badge for unpaid members and "Settled" badge for fully paid members.
 - The household card status is derived from the household's Net Contribution (gross paid minus recorded refunds/carry-forwards), not gross payments: a household whose Net Contribution equals its owed reads "Settled" even when gross paid exceeds owed (e.g. after a refund), while a household carrying an unresolved overpayment reads "Credit".
 - Card header shows the household's Owed, Paid and Balance; Balance shows "Paid" when settled. Owed is the `owed` of `getHouseholdFinancials`, the same value the status and Balance use, so the three figures agree with each other. When canonical household credit cents are positive, the third figure is "Credit" with its checked dollar alias instead of "Balance". Household components are projected before differencing, so internal member imbalance nets out (ADR 0001/0010); no epsilon threshold decides credit.
@@ -40,8 +42,11 @@ Covers the settlement board component for tracking household payment status, the
 - Filter chips filter the displayed cards by payment status; shows "No households match this filter." when no cards match.
 - Every household with valid figures is in exactly one of Outstanding, Partial, Settled and Credit. The Settled chip counts households whose balance is exactly zero, and the Credit chip counts households holding a Credit. The two together equal `paidCount` from `calculateSettlementMetrics`, which is the dashboard's Settled KPI, so the Settled chip alone is lower than the KPI whenever a household holds a Credit (#553).
 - Open review is cross-cutting: it counts households with an open or in-review Review Request, whatever their payment status.
-- Expanded detail shows primary actions (Record Payment, Payment History, Text Invoice) as direct buttons.
-- Secondary actions (Email Invoice, Generate Share Link, Manage Share Links) are in a three-dot overflow menu.
+- The expanded detail's action row holds, in order, the state-matched primary button (Record Payment or Issue Refund, when offered), a "Send" menu, an "Adjust" menu and "Payment history" as a quiet link-style button (#555). At phone width the row wraps two to a line.
+- The Send menu lists "Email invoice…" and, for a contact with a phone number, "Text invoice…", then "New share link…" and "Manage share links…". Both invoice items and "New share link…" need available figures; "Manage share links…" is always there, so the Send menu is always shown.
+- The Adjust menu lists "Add usage charge…" and "Bill charges · $X", under the conditions in the Deferred Usage Charges and Bill Charges sections, followed by the note "Service credits are issued from the bill (Manage → Bills)." With neither item, there is no Adjust menu.
+- A closed or archived year has no primary button and no Adjust menu. It keeps the Send menu and Payment history.
+- The two menu triggers are named for the household ("Send to Lindqvist household", "Adjust Lindqvist household"). Opening a menu focuses its first item (Arrow Up on the trigger focuses the last); the arrow keys, Home and End move; choosing an item or Escape closes it and returns focus to the trigger, as does closing the dialog the item opened; tabbing out closes it. A menu that would not fit between the trigger and the bottom of the clear area (the top of the phone tab bar) opens above the trigger when there is more room there.
 - Shows "Record Payment" button for outstanding members; hides it when `readOnly` is true or when the member is fully settled.
 - Shows "Issue Refund" (#318) only for an available household with positive canonical credit cents; hides it when `readOnly`. The Credit includes an unused carried-in credit (#688): a household with $60 of bills and a $132 carried credit reads Credit $72.00, the dialog defaults to and is capped at $72.00, and after that refund it reads Settled. The dialog defaults to the checked credit alias and retains its existing amount parsing, method selector and required reason. Both the UI cap and `service.issueRefund` reproject the complete proposed raw disposition ledger against the existing owed components before accepting the refund; neither adds a rounded request to an old component or uses a tolerance. The callback remains `{ memberId, amount, method, reason }`.
 - While a recorded refund of the household has an active not-received report (ADR 0003), the card header shows a pill with that refund's amount, "$15.00 refund reported not received". If the stored amount is unusable, the pill says "Refund reported not received" with no amount. Issue Refund is withheld, whatever the size of the credit, and the expanded card says in text that the report must be resolved in Manage, under Refund Notices. An open refund dialog closes if a report arrives. A cancelled refund record and a closed year do not trigger this (#554).
@@ -50,17 +55,17 @@ Covers the settlement board component for tracking household payment status, the
 - Validates payment amount before submission (shows "Enter a valid amount." for invalid input).
 - Calls `onRecordPayment` with memberId, amount, method, and note when submitted.
 - Shows a distribute checkbox (checked by default) for household members in the payment dialog; passes `distribute: true` in the callback.
-- When settled, shows "Payment History" instead of "Record Payment" in the expanded detail.
+- When settled, there is no "Record Payment" button; "Payment history" remains.
 
 ### Deferred Usage Charges (#317)
 
 - For a household carrying one or more *deferred* Usage Charges (`owedAdjustments[]` records with `kind: 'usage_charge'` and `status: 'deferred'`), the card header shows a "Pending charges: $X.XX" line with the household running total and a charge count. The total covers every member of the household (household grain, ADR 0001), and each member's own pending amount is in their breakdown. Households with no deferred charges show no pending-charges line.
 - Deferred Usage Charges are NOT-YET-DUE: they do not change the Owed, Paid, Balance, or status figures, and they do not affect the Record-Payment gate. A household with a large deferred charge but fully-paid bills still reads "Settled".
-- The expanded card shows an "Add Charge" action when not read-only and an `onAddCharge` handler is provided; clicking it calls `onAddCharge(memberId)`. The action is hidden when `readOnly` is true.
+- The Adjust menu offers "Add usage charge…" when not read-only and an `onAddCharge` handler is provided; clicking it calls `onAddCharge(memberId)`. The action is hidden when `readOnly` is true.
 
 ### Off-cycle Billing — Bill Charges (Charge Notice, #320)
 
-- The expanded card shows a "Bill Charges" action when the household carries one or more deferred Usage Charges (aggregated at the household grain, ADR 0001), an `onBillCharges` handler is provided, and the year is not read-only; clicking it calls `onBillCharges(memberId)` keyed to the household contact. The action is hidden when `readOnly` is true and when the household has no deferred charges.
+- The Adjust menu offers "Bill charges · $X" (the household's pending total) when the household carries one or more deferred Usage Charges (aggregated at the household grain, ADR 0001), an `onBillCharges` handler is provided, the figures are available, and the year is not read-only; clicking it calls `onBillCharges(memberId)` keyed to the household contact. The action is hidden when `readOnly` is true and when the household has no deferred charges.
 - A **billed** usage charge raises the household's owed: `SettlementBoard` threads `owedAdjustments` into `getHouseholdFinancials`, so the card's **Balance**, **status**, and the Record-Payment gate reflect it (an unpaid billed charge reads Outstanding and keeps Record Payment, matching the dashboard Outstanding KPI). A leftover carried-in credit pays a billed charge as a payment would (owner decision on #688): bills $60, carried credit $132 and a $50 billed charge read Credit $22.00, not Outstanding $50.00. The card's **Owed** figure includes the billed charge; the bill breakdown stays the gross bill split. A deferred charge remains a not-yet-due pending figure and never raises owed.
 
 ### ChargeNoticeDialog Component (#320)
@@ -72,7 +77,7 @@ Covers the settlement board component for tracking household payment status, the
 
 ### DashboardView — Bill Charges
 
-- The dashboard wires the settlement board's "Bill Charges" action to a `ChargeNoticeDialog` seeded with the household's deferred charges; confirming calls `service.billDeferredCharges({ memberId, chargeIds })`, then issues the outbound Charge Notice via `issueChargeNotice` (share link + member email; the email is non-fatal) and shows a confirmation toast. `issueChargeNotice` returns `emailError` when the member email could not be sent (e.g. the sender's email is unverified), and the toast then says the notice was recorded but the email could not be sent instead of "Charge Notice sent". `issueRefundNotice` returns `emailError` the same way and the dashboard toasts a Refund Notice email failure. `issueChargeNotice` is passed the **post-billing** `owedAdjustments` read from `service.getState()` after the mutation — not the stale pre-mutation prop — so the minted share link reflects the just-billed charges as billed, never as still-pending. The dashboard's KPIs thread `owedAdjustments` into `calculateSettlementMetrics`, so an unpaid billed charge raises the Outstanding KPI and a deferred charge does not.
+- The dashboard wires the settlement board's "Bill charges" action to a `ChargeNoticeDialog` seeded with the household's deferred charges; confirming calls `service.billDeferredCharges({ memberId, chargeIds })`, then issues the outbound Charge Notice via `issueChargeNotice` (share link + member email; the email is non-fatal) and shows a confirmation toast. `issueChargeNotice` returns `emailError` when the member email could not be sent (e.g. the sender's email is unverified), and the toast then says the notice was recorded but the email could not be sent instead of "Charge Notice sent". `issueRefundNotice` returns `emailError` the same way and the dashboard toasts a Refund Notice email failure. `issueChargeNotice` is passed the **post-billing** `owedAdjustments` read from `service.getState()` after the mutation — not the stale pre-mutation prop — so the minted share link reflects the just-billed charges as billed, never as still-pending. The dashboard's KPIs thread `owedAdjustments` into `calculateSettlementMetrics`, so an unpaid billed charge raises the Outstanding KPI and a deferred charge does not.
 
 ### UsageChargeDialog Component
 
@@ -84,7 +89,7 @@ Covers the settlement board component for tracking household payment status, the
 
 ### DashboardView — Add Charge
 
-- The dashboard wires the settlement board's "Add Charge" action to a `UsageChargeDialog`; submitting records the charge via `service.recordUsageCharge({ memberId, amount, description, incurredDate })` and shows a confirmation toast indicating the charge is pending and not yet billed.
+- The dashboard wires the settlement board's "Add usage charge" action to a `UsageChargeDialog`; submitting records the charge via `service.recordUsageCharge({ memberId, amount, description, incurredDate })` and shows a confirmation toast indicating the charge is pending and not yet billed.
 
 ### DashboardView — Deferred charges indicator (#322)
 
@@ -141,7 +146,7 @@ Covers the settlement board component for tracking household payment status, the
 
 ### Payment History — reversal-after-refund warning (#331, ADR 0003)
 
-The `PaymentHistoryDialog` is opened from the household card's "Payment History" action (`onViewHistory(member.id)`), so it is scoped to the household primary; its `creditAdjustments`, `owedAdjustments`, and the reopened-adjustment set are threaded in from the dashboard.
+The `PaymentHistoryDialog` is opened from the household card's "Payment history" action (`onViewHistory(member.id)`), so it is scoped to the household primary; its `creditAdjustments`, `owedAdjustments`, and the reopened-adjustment set are threaded in from the dashboard.
 
 - An active recorded Refund (`type: 'refund'`, `status !== 'cancelled'`, across the current household) triggers "Reverse Payment — Refund on Record" independently of money validity. The projected warning uses the complete proposed raw payment ledger (the original marked reversed plus its negative reversal), through the same household cent authority as settlement; it never adds a raw reversed amount to an old cent balance. A negative candidate balance leaves the household in credit, zero leaves it settled, and a positive balance becomes Outstanding (or increases an existing Outstanding balance). The warning states that the refund is not automatically clawed back. If source projection is unavailable, retain the refund-presence warning and existing unavailable wording without a projected money claim. Confirmation remains nonblocking, preserving audit, correction and reversal access.
 - The warning is **non-blocking**: the "Reverse" action stays available and proceeds on confirm. Reversing is the correct, automatic mechanism — gross paid drops, Net Contribution falls, the household reads Outstanding — and the refund record is left in place (append-only).

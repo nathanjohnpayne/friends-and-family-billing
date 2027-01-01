@@ -11,8 +11,16 @@
  * the left edge of the viewport (a trigger near the left of a 390 px phone),
  * it hangs from the trigger's left edge instead, as the wireframe's phone
  * frames draw it (#575).
+ *
+ * With `triggerText` the trigger is a labelled button instead (the board's
+ * Send and Adjust menus, #555). Only that form also takes focus: the first item
+ * is focused on open, the arrow keys move, choosing or Escape returns focus to
+ * the trigger, and the menu opens upward when it would not fit below.
  */
-import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useLayoutEffect, useRef } from 'react';
+
+/** What a labelled menu does as one of its items is chosen; null elsewhere. */
+const ChooseContext = createContext(null);
 
 /** Minimum gap, in px, between an open menu and the viewport edge. */
 export const MENU_GUTTER = 8;
@@ -29,6 +37,29 @@ export function menuAlignment({ triggerLeft, triggerRight, menuWidth, viewportWi
     if (endOverflow === 0) return 'end';
     const startOverflow = Math.max(0, triggerLeft + menuWidth - (viewportWidth - MENU_GUTTER));
     return startOverflow < endOverflow ? 'start' : 'end';
+}
+
+/**
+ * Whether the menu opens below the trigger (the default) or above it: above only
+ * when it would not fit below and there is more room above.
+ * @param {{ triggerTop: number, triggerBottom: number, menuHeight: number, topLimit: number, bottomLimit: number }} box
+ * @returns {'below'|'above'}
+ */
+export function menuSide({ triggerTop, triggerBottom, menuHeight, topLimit, bottomLimit }) {
+    const below = bottomLimit - triggerBottom;
+    if (below >= menuHeight + MENU_GUTTER) return 'below';
+    return triggerTop - topLimit > below ? 'above' : 'below';
+}
+
+/** The part of the viewport not covered by the sticky header or the phone tab bar. */
+function clearArea() {
+    const header = document.querySelector('.nav-bar')?.getBoundingClientRect();
+    const tabBar = document.querySelector('.tab-bar')?.getBoundingClientRect();
+    return {
+        topLimit: header ? Math.max(0, header.bottom) : 0,
+        // A tab bar that is not displayed (wider screens) has no height.
+        bottomLimit: tabBar?.height ? tabBar.top : document.documentElement.clientHeight
+    };
 }
 
 /** Lucide "ellipsis" (ISC), inlined so the menu stays dependency-free. */
@@ -51,15 +82,39 @@ function EllipsisIcon() {
     );
 }
 
+/** Lucide "chevron-down" (ISC): marks a labelled trigger as opening a menu. */
+function CaretIcon() {
+    return (
+        <svg
+            className="action-menu-caret"
+            aria-hidden="true"
+            focusable="false"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <path d="m6 9 6 6 6-6" />
+        </svg>
+    );
+}
+
 /**
- * @param {{ label: string, trigger?: React.ReactNode, children: React.ReactNode }} props
+ * @param {{ label: string, trigger?: React.ReactNode, triggerText?: string, children: React.ReactNode }} props
  * label — accessible name for the menu
  * trigger — optional custom trigger (defaults to an ellipsis icon button)
+ * triggerText — visible text of a labelled trigger; `label` should start with it
  * children — menu item buttons rendered inside the dropdown
  */
-export default function ActionMenu({ label, trigger, children }) {
+export default function ActionMenu({ label, trigger, triggerText, children }) {
     const [open, setOpen] = useState(false);
     const [align, setAlign] = useState('end');
+    const [side, setSide] = useState('below');
+    const labelled = Boolean(triggerText);
+    // Which item takes focus when a labelled menu opens: 0, or -1 for the last.
+    const focusOnOpen = useRef(0);
     const containerRef = useRef(null);
     const triggerRef = useRef(null);
     const menuRef = useRef(null);
@@ -70,7 +125,18 @@ export default function ActionMenu({ label, trigger, children }) {
         if (!open) return;
         function measure() {
             if (!menuRef.current || !triggerRef.current) return;
-            const { left, right } = triggerRef.current.getBoundingClientRect();
+            const { left, right, top, bottom } = triggerRef.current.getBoundingClientRect();
+            if (labelled) {
+                const next = menuSide({
+                    triggerTop: top,
+                    triggerBottom: bottom,
+                    menuHeight: menuRef.current.offsetHeight,
+                    ...clearArea()
+                });
+                // Set on the node too, so the focus() below scrolls to the final place.
+                menuRef.current.dataset.side = next;
+                setSide(next);
+            }
             setAlign(menuAlignment({
                 triggerLeft: left,
                 triggerRight: right,
@@ -79,9 +145,10 @@ export default function ActionMenu({ label, trigger, children }) {
             }));
         }
         measure();
+        if (labelled) menuItems(menuRef.current).at(focusOnOpen.current)?.focus();
         window.addEventListener('resize', measure);
         return () => window.removeEventListener('resize', measure);
-    }, [open]);
+    }, [open, labelled]);
 
     // Close on outside click
     useEffect(() => {
@@ -99,43 +166,86 @@ export default function ActionMenu({ label, trigger, children }) {
     useEffect(() => {
         if (!open) return;
         function handleKey(e) {
-            if (e.key === 'Escape') setOpen(false);
+            if (e.key !== 'Escape') return;
+            setOpen(false);
+            if (labelled) triggerRef.current?.focus();
         }
         document.addEventListener('keydown', handleKey);
         return () => document.removeEventListener('keydown', handleKey);
-    }, [open]);
+    }, [open, labelled]);
 
     function toggle(e) {
         e.stopPropagation();
+        focusOnOpen.current = 0;
         setOpen(prev => !prev);
     }
 
+    function handleTriggerKey(e) {
+        if (open || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+        e.preventDefault();
+        focusOnOpen.current = e.key === 'ArrowUp' ? -1 : 0;
+        setOpen(true);
+    }
+
+    function handleMenuKey(e) {
+        const items = menuItems(menuRef.current);
+        const at = items.indexOf(document.activeElement);
+        const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        items.at(to % items.length)?.focus();
+    }
+
+    // Runs in the item's own click handler, ahead of its action: focus goes back
+    // to the trigger, so a dialog the action opens returns focus there when it
+    // closes. It must not move to a capture handler on the menu: React commits
+    // that update before the click reaches the item, which is then gone.
+    function handleChoose() {
+        triggerRef.current?.focus();
+        setOpen(false);
+    }
+
+    // Tabbing out closes a labelled menu. A null target (a press on something
+    // that takes no focus) is left to the outside-click handler.
+    function handleBlur(e) {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    }
+
     return (
-        <div className="action-menu" ref={containerRef}>
+        <div className="action-menu" ref={containerRef} onBlur={labelled ? handleBlur : undefined}>
             <button
                 ref={triggerRef}
                 type="button"
-                className="action-menu-trigger"
+                className={labelled ? 'btn btn-sm btn-secondary action-menu-button' : 'action-menu-trigger'}
                 onClick={toggle}
+                onKeyDown={labelled ? handleTriggerKey : undefined}
                 aria-label={label}
                 aria-haspopup="menu"
                 aria-expanded={open}
             >
-                {trigger || <EllipsisIcon />}
+                {labelled ? <>{triggerText}<CaretIcon /></> : trigger || <EllipsisIcon />}
             </button>
             {open && (
                 <div
                     ref={menuRef}
                     className="action-menu-dropdown"
                     data-align={align}
+                    data-side={labelled ? side : undefined}
+                    onKeyDown={labelled ? handleMenuKey : undefined}
                     role="menu"
                     aria-label={label}
                 >
-                    {children}
+                    <ChooseContext.Provider value={labelled ? handleChoose : null}>
+                        {children}
+                    </ChooseContext.Provider>
                 </div>
             )}
         </div>
     );
+}
+
+function menuItems(menu) {
+    return menu ? Array.from(menu.querySelectorAll('[role="menuitem"]')) : [];
 }
 
 /** Hairline between groups of items (wireframe .menu-pop .sep). */
@@ -145,15 +255,17 @@ export function ActionMenuSeparator() {
 
 /**
  * Single item inside an ActionMenu dropdown.
- * @param {{ onClick: () => void, danger?: boolean, children: React.ReactNode }} props
+ * @param {{ onClick: () => void, danger?: boolean, title?: string, children: React.ReactNode }} props
  */
-export function ActionMenuItem({ onClick, danger, children }) {
+export function ActionMenuItem({ onClick, danger, title, children }) {
+    const choose = useContext(ChooseContext);
     return (
         <button
             type="button"
             role="menuitem"
             className={'action-menu-item' + (danger ? ' action-menu-item--danger' : '')}
-            onClick={onClick}
+            onClick={choose ? e => { choose(); onClick(e); } : onClick}
+            title={title}
         >
             {children}
         </button>

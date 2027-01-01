@@ -1049,6 +1049,32 @@ img, svg { display: block; max-width: 100%; }
     left: 0;
 }
 
+/* Labelled trigger (#555): an ordinary .btn with a caret. */
+.action-menu-button[aria-expanded="true"] {
+    background: var(--color-surface-alt);
+    border-color: var(--color-border-strong);
+}
+
+.action-menu-caret {
+    width: 14px;
+    height: 14px;
+}
+
+/* A labelled menu that would not fit below its trigger opens above it. */
+.action-menu-dropdown[data-side="above"] {
+    top: auto;
+    bottom: calc(100% + 4px);
+}
+
+/* A line of explanation under a menu's items; it is not an item. */
+.action-menu-note {
+    max-width: 240px;
+    padding: 4px 10px;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--color-text-secondary);
+}
+
 .action-menu-item {
     display: flex;
     align-items: center;
@@ -4847,6 +4873,15 @@ img, svg { display: block; max-width: 100%; }
 
     .settlement-card-detail {
         padding: 4px 14px 12px;
+    }
+
+    /* Actions two to a row (wireframe phone .hh-acts). */
+    .settlement-detail-actions > * {
+        flex: 1 1 calc(50% - 8px);
+    }
+
+    .settlement-detail-actions .action-menu-button {
+        width: 100%;
     }
 
     .settlement-summary-boxes {

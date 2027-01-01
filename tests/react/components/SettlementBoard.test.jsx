@@ -33,6 +33,16 @@ function creditOnBoard() {
     return screen.queryAllByText('Credit').filter(n => !n.closest('.settlement-filters'));
 }
 
+/** Open the Send or Adjust menu of the only expanded card and return it */
+function openMenu(name) {
+    const trigger = screen.getByRole('button', { name: new RegExp(name === 'Send' ? '^Send to ' : '^Adjust ') });
+    if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+    return screen.getByRole('menu');
+}
+
+/** An item of that menu, or null */
+const menuItem = (menu, name) => within(openMenu(menu)).queryByRole('menuitem', { name });
+
 /** A member's row in an expanded card */
 function memberRow(name) {
     return screen.getByRole('button', { name: new RegExp('breakdown for ' + name + '$') }).closest('li');
@@ -301,28 +311,24 @@ describe('SettlementBoard', () => {
         }));
     });
 
-    it('shows Email Invoice in overflow menu', () => {
+    it('shows Email invoice in the Send menu', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        // Open the overflow menu
-        const menuTrigger = screen.getByLabelText('More actions for Alice & Carol');
-        fireEvent.click(menuTrigger);
-        expect(screen.getByText('Email Invoice')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Send to Alice & Carol' }));
+        expect(screen.getByRole('menuitem', { name: 'Email invoice…' })).toBeInTheDocument();
     });
 
-    it('shows Payment History and share actions in expanded detail', () => {
+    it('shows Payment history and share actions in expanded detail', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={[]} readOnly={false} />);
         expandCard('Alice');
-        // Open overflow menu for share links
-        const menuTrigger = screen.getByLabelText('More actions for Alice & Carol');
-        fireEvent.click(menuTrigger);
-        expect(screen.getByText('Generate Share Link')).toBeInTheDocument();
-        // Payment History appears in detail actions
-        const historyButtons = screen.getAllByText('Payment History');
+        fireEvent.click(screen.getByRole('button', { name: 'Send to Alice & Carol' }));
+        expect(screen.getByRole('menuitem', { name: 'New share link…' })).toBeInTheDocument();
+        // Payment history appears in detail actions
+        const historyButtons = screen.getAllByText('Payment history');
         expect(historyButtons.length).toBeGreaterThanOrEqual(1);
     });
 
-    it('shows Payment History in expanded detail when settled', () => {
+    it('shows Payment history in expanded detail when settled', () => {
         const payments = [
             { id: 'source-12', memberId: 1, amount: 10000, method: 'cash' },
             { id: 'source-13', memberId: 2, amount: 10000, method: 'cash' },
@@ -331,7 +337,7 @@ describe('SettlementBoard', () => {
         render(<SettlementBoard familyMembers={members} bills={bills} payments={payments} readOnly={false} />);
         expandCard('Alice');
         expect(screen.queryByText('Record Payment')).toBeNull();
-        const historyButtons = screen.getAllByText('Payment History');
+        const historyButtons = screen.getAllByText('Payment history');
         expect(historyButtons.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -636,7 +642,7 @@ describe('SettlementBoard — deferred usage charges', () => {
         expect(within(bobCard).getByText(/Partial|Outstanding/)).toBeInTheDocument();
     });
 
-    it('renders an Add Charge action in the expanded card and fires onAddCharge', () => {
+    it('offers Add usage charge in the Adjust menu and fires onAddCharge', () => {
         const onAddCharge = vi.fn();
         render(
             <SettlementBoard
@@ -649,12 +655,12 @@ describe('SettlementBoard — deferred usage charges', () => {
             />
         );
         expandCard('Bob');
-        const addBtn = screen.getByText('Add Charge');
+        const addBtn = menuItem('Adjust', 'Add usage charge…');
         fireEvent.click(addBtn);
         expect(onAddCharge).toHaveBeenCalledWith(2);
     });
 
-    it('hides the Add Charge action when readOnly', () => {
+    it('hides the Add usage charge action when readOnly', () => {
         render(
             <SettlementBoard
                 familyMembers={members}
@@ -666,7 +672,8 @@ describe('SettlementBoard — deferred usage charges', () => {
             />
         );
         expandCard('Bob');
-        expect(screen.queryByText('Add Charge')).toBeNull();
+        expect(screen.queryByRole('button', { name: /^Adjust / })).toBeNull();
+        expect(screen.queryByText('Add usage charge…')).toBeNull();
     });
 });
 
@@ -692,7 +699,7 @@ describe('SettlementBoard — Bill Charges (#320)', () => {
             />
         );
         expandCard('Bob');
-        const btn = screen.getByText('Bill Charges');
+        const btn = menuItem('Adjust', 'Bill charges · $12.50');
         fireEvent.click(btn);
         expect(onBillCharges).toHaveBeenCalledWith(2);
     });
@@ -705,11 +712,12 @@ describe('SettlementBoard — Bill Charges (#320)', () => {
                 payments={[]}
                 owedAdjustments={[]}
                 readOnly={false}
+                onAddCharge={vi.fn()}
                 onBillCharges={vi.fn()}
             />
         );
         expandCard('Bob');
-        expect(screen.queryByText('Bill Charges')).toBeNull();
+        expect(menuItem('Adjust', /^Bill charges/)).toBeNull();
     });
 
     it('hides Bill Charges when readOnly', () => {
@@ -727,7 +735,8 @@ describe('SettlementBoard — Bill Charges (#320)', () => {
             />
         );
         expandCard('Bob');
-        expect(screen.queryByText('Bill Charges')).toBeNull();
+        expect(screen.queryByRole('button', { name: /^Adjust / })).toBeNull();
+        expect(screen.queryByText(/^Bill charges/)).toBeNull();
     });
 
     it('aggregates deferred charges across the household for the Bill Charges gate (ADR 0001)', () => {
@@ -748,7 +757,7 @@ describe('SettlementBoard — Bill Charges (#320)', () => {
             />
         );
         expandCard('Alice');
-        fireEvent.click(screen.getByText('Bill Charges'));
+        fireEvent.click(menuItem('Adjust', /^Bill charges/));
         expect(onBillCharges).toHaveBeenCalledWith(1); // primary member id
     });
 });
@@ -1215,7 +1224,7 @@ describe('SettlementBoard — households of peers (#554)', () => {
             expandCard('Sam');
             expect(sam.queryByRole('button', { name: 'Issue Refund' })).toBeNull();
             expect(sam.getByText(/Issue Refund is not available while this household’s refund is reported not received/)).toBeInTheDocument();
-            expect(sam.getByRole('button', { name: 'Payment History' })).toBeInTheDocument();
+            expect(sam.getByRole('button', { name: 'Payment history' })).toBeInTheDocument();
         });
 
         it('prints a reported refund at the cents the credit calculation uses', () => {
@@ -1299,14 +1308,22 @@ describe('SettlementBoard — households of peers (#554)', () => {
         await tabTo(/show breakdown.* for Ada Okafor$/);
         await u.keyboard(' ');
         expect(screen.getByText('Total (Ada Okafor)')).toBeInTheDocument();
-        for (const name of ['Payment History', 'Add Charge', 'Bill Charges', 'Text Invoice']) {
-            await tabTo(name);
-            await u.keyboard('{Enter}');
-        }
-        for (const item of ['Email Invoice', 'Generate Share Link', 'Manage Share Links']) {
-            if (!screen.queryByRole('menu')) { await tabTo('More actions for Okafor household'); await u.keyboard('{Enter}'); }
-            while (document.activeElement !== screen.getByRole('menuitem', { name: item })) await u.tab();
-            await u.keyboard('{Enter}');
+        await tabTo('Payment history');
+        await u.keyboard('{Enter}');
+        for (const [trigger, items] of [
+            ['Adjust Okafor household', ['Add usage charge…', /^Bill charges/]],
+            ['Send to Okafor household', ['Text invoice…', 'Email invoice…', 'New share link…', 'Manage share links…']]
+        ]) {
+            for (const item of items) {
+                screen.getByRole('button', { name: trigger }).focus();
+                await u.keyboard('{Enter}');
+                const wanted = screen.getByRole('menuitem', { name: item });
+                for (let i = 0; i < 10 && document.activeElement !== wanted; i++) await u.keyboard('{ArrowDown}');
+                expect(wanted).toHaveFocus();
+                await u.keyboard('{Enter}');
+                expect(screen.queryByRole('menu')).toBeNull();
+                expect(screen.getByRole('button', { name: trigger })).toHaveFocus();
+            }
         }
         // Household actions still go to the contact.
         expect(calls.mock.calls).toEqual(['history', 'add', 'bill', 'text', 'email', 'share', 'manage'].map(name => [name, 2]));
@@ -1314,5 +1331,86 @@ describe('SettlementBoard — households of peers (#554)', () => {
         screen.getByRole('button', { name: 'Record Payment' }).focus();
         await u.keyboard('{Enter}');
         expect(screen.getByRole('dialog', { name: 'Record Payment' })).toHaveTextContent('For: Okafor household');
+    });
+});
+
+// ──────────────── Every action stays reachable (#555) ────────────────
+//
+// The board offered these before the Send and Adjust menus: Record Payment,
+// Issue Refund, Payment History, Add Charge, Bill Charges, Text Invoice, Email
+// Invoice, Generate Share Link and Manage Share Links. Each state lists exactly
+// which of them it offers, and each one listed is used.
+
+describe('SettlementBoard — every action stays reachable (#555)', () => {
+    const solo = { id: 7, name: 'Dana Reyes', email: 'dana@example.com', phone: '+14155550101', linkedMembers: [] };
+    const plan = [{ id: 'net', name: 'Internet', amount: 10, billingFrequency: 'monthly', members: [7] }];
+    const paidUp = amount => [{ id: 'p', memberId: 7, amount, method: 'cash' }];
+    const pending = [{ id: 'u', memberId: 7, kind: 'usage_charge', status: 'deferred', amount: 12.5 }];
+    const refund = { id: 'r', memberId: 7, type: 'refund', status: 'recorded', amount: 15 };
+
+    const PRIMARY = { pay: 'Record Payment', refund: 'Issue Refund' };
+    const SEND = { email: 'Email invoice…', text: 'Text invoice…', share: 'New share link…', manage: 'Manage share links…' };
+    const ADJUST = { add: 'Add usage charge…', bill: 'Bill charges · $12.50' };
+
+    const everything = ['pay', 'history', 'email', 'text', 'share', 'manage', 'add'];
+    it.each([
+        ['owing', {}, everything],
+        ['settled', { payments: paidUp(120) }, ['history', 'email', 'text', 'share', 'manage', 'add']],
+        ['holding a credit', { payments: paidUp(150) }, ['refund', 'history', 'email', 'text', 'share', 'manage', 'add']],
+        ['a reported refund', { payments: paidUp(150), creditAdjustments: [refund], reopenedAdjustmentIds: new Set(['r']) },
+            ['history', 'email', 'text', 'share', 'manage', 'add']],
+        ['pending charges', { owedAdjustments: pending }, [...everything, 'bill']],
+        ['no phone number', { familyMembers: [{ ...solo, phone: '' }] }, ['pay', 'history', 'email', 'share', 'manage', 'add']],
+        ['unavailable figures', { payments: paidUp('100'), owedAdjustments: pending }, ['history', 'manage', 'add']],
+        ['a closed year', { readOnly: true, owedAdjustments: pending }, ['history', 'email', 'text', 'share', 'manage']],
+        ['a closed year with a credit', { readOnly: true, payments: paidUp(150) }, ['history', 'email', 'text', 'share', 'manage']]
+    ])('%s', (_state, overrides, expected) => {
+        const calls = [];
+        const record = action => (...args) => calls.push([action, ...args]);
+        const settled = overrides.payments !== undefined && expected.includes('email');
+        const view = render(<SettlementBoard familyMembers={[solo]} bills={plan} payments={[]} readOnly={false}
+            onViewHistory={record('history')} onEmailInvoice={record('email')} onTextInvoice={record('text')}
+            onGenerateShareLink={record('share')} onManageShareLinks={record('manage')} onAddCharge={record('add')}
+            onBillCharges={record('bill')} onRecordPayment={() => {}} onIssueRefund={() => {}} {...overrides} />);
+        expandCard('Dana');
+        const actions = view.container.querySelector('.settlement-detail-actions');
+        const buttonNames = () => [...actions.querySelectorAll(':scope > button')].map(b => b.textContent);
+        const offered = Object.keys(PRIMARY).filter(key => buttonNames().includes(PRIMARY[key]));
+        if (buttonNames().includes('Payment history')) offered.push('history');
+        for (const [menu, items] of [['Send', SEND], ['Adjust', ADJUST]]) {
+            if (!within(actions).queryByRole('button', { name: new RegExp('^' + menu + ' ') })) continue;
+            const names = within(openMenu(menu)).getAllByRole('menuitem').map(item => item.textContent);
+            names.forEach(name => offered.push(Object.keys(items).find(key => items[key] === name) ?? name));
+        }
+        expect(offered.sort()).toEqual([...expected].sort());
+
+        for (const action of expected) {
+            if (action in PRIMARY) {
+                fireEvent.click(screen.getByRole('button', { name: PRIMARY[action] }));
+                fireEvent.click(within(screen.getByRole('dialog', { name: PRIMARY[action] })).getByRole('button', { name: 'Cancel' }));
+            } else if (action === 'history') {
+                fireEvent.click(screen.getByRole('button', { name: 'Payment history' }));
+            } else {
+                fireEvent.click(menuItem(action in SEND ? 'Send' : 'Adjust', (SEND[action] ?? ADJUST[action])));
+            }
+        }
+        // Email also says whether the household has nothing left to pay.
+        expect(calls).toEqual(expected.filter(action => !(action in PRIMARY))
+            .map(action => action === 'email' ? [action, 7, settled] : [action, 7]));
+    });
+
+    it('shows Email invoice and Text invoice together in the open Send menu', () => {
+        render(<SettlementBoard familyMembers={[solo]} bills={plan} payments={[]} readOnly={false} />);
+        expandCard('Dana');
+        const menu = within(openMenu('Send'));
+        expect(menu.getByRole('menuitem', { name: 'Email invoice…' })).toBeVisible();
+        expect(menu.getByRole('menuitem', { name: 'Text invoice…' })).toBeVisible();
+    });
+
+    it('leaves the Adjust menu out when it would have no items', () => {
+        render(<SettlementBoard familyMembers={[solo]} bills={plan} payments={[]} readOnly={false} />);
+        expandCard('Dana');
+        expect(screen.getByRole('button', { name: 'Send to Dana Reyes' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Adjust / })).toBeNull();
     });
 });

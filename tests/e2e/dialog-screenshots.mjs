@@ -63,13 +63,13 @@ for (const [tag, width, height] of WIDTHS) {
     await capture('record-payment');
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: /^More actions for/ }).first().click();
-    await page.getByRole('menuitem', { name: 'Email Invoice' }).click();
+    await page.getByRole('button', { name: /^Send to / }).first().click();
+    await page.getByRole('menuitem', { name: 'Email invoice…' }).click();
     await capture('email-invoice');
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: /^More actions for/ }).first().click();
-    await page.getByRole('menuitem', { name: 'Manage Share Links' }).click();
+    await page.getByRole('button', { name: /^Send to / }).first().click();
+    await page.getByRole('menuitem', { name: 'Manage share links…' }).click();
     await capture('share-links');
     await page.keyboard.press('Escape');
 
@@ -77,7 +77,7 @@ for (const [tag, width, height] of WIDTHS) {
     await page.getByRole('button', { name: 'Record Payment' }).first().click();
     await page.getByLabel('Amount ($)').fill('25');
     await page.getByRole('button', { name: 'Save Payment' }).click();
-    await page.getByRole('button', { name: 'Payment History' }).first().click();
+    await page.getByRole('button', { name: 'Payment history' }).first().click();
     await capture('payment-history');
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
     await capture('payment-edit-stacked');

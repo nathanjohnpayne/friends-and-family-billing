@@ -31,11 +31,11 @@ for (const [tag, width, height] of WIDTHS) {
     await page.evaluate(() => document.fonts.ready);
     await shot('dashboard');
 
-    // Expand the first household, then open its action menu (icon trigger + popover).
+    // Expand the first household, then open its Send menu (labelled trigger + popover).
     await page.locator('.settlement-card-main').first().click();
     await page.waitForSelector('.settlement-detail-actions');
     await shot('dashboard-expanded');
-    const menu = page.getByRole('button', { name: /^More actions for/ }).first();
+    const menu = page.getByRole('button', { name: /^Send to / }).first();
     await menu.click();
     await page.waitForSelector('[role="menu"]');
     await shot('dashboard-menu');

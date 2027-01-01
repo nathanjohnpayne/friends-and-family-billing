@@ -76,10 +76,11 @@ describe('household integrity consumer contract', () => {
         expect(alice.queryByText('Paid')).not.toBeInTheDocument();
         expect(alice.queryByText('Settled')).not.toBeInTheDocument();
         await user.click(alice.getByText('Alice'));
-        expect(alice.getByRole('button', { name: 'Payment History' })).toBeInTheDocument();
+        expect(alice.getByRole('button', { name: 'Payment history' })).toBeInTheDocument();
         expect(alice.queryByText(/\$/)).not.toBeInTheDocument();
         expect(alice.queryByRole('button', { name: 'Record Payment' })).not.toBeInTheDocument();
-        expect(alice.queryByRole('button', { name: 'Text Invoice' })).not.toBeInTheDocument();
+        await user.click(alice.getByRole('button', { name: 'Send to Alice' }));
+        expect(screen.queryByRole('menuitem', { name: 'Text invoice…' })).not.toBeInTheDocument();
         const carol = within(screen.getByRole('region', { name: 'Settlement for Carol' }));
         await user.click(carol.getByText('Carol'));
         await user.click(carol.getByRole('button', { name: 'Record Payment' }));
@@ -129,8 +130,8 @@ describe('household integrity consumer contract', () => {
         const cedar = within(screen.getByRole('region', { name: 'Settlement for Cedar household' }));
         await user.click(cedar.getByText('Cedar household'));
         expect(cedar.getByText('Contact').closest('li')).toHaveTextContent('Alice');
-        await user.click(cedar.getByRole('button', { name: 'More actions for Cedar household' }));
-        await user.click(screen.getByRole('menuitem', { name: 'Email Invoice' }));
+        await user.click(cedar.getByRole('button', { name: 'Send to Cedar household' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Email invoice…' }));
         expect(screen.getByRole('dialog', { name: 'Email Invoice for Alice' })).toBeInTheDocument();
         control.state.familyMembers = planHouseholdEdit(control.state.familyMembers,
             { contactId: 2, memberIds: [1, 2] }).familyMembers;
@@ -145,7 +146,8 @@ describe('household integrity consumer contract', () => {
         expect(bob.getByText('Contact').closest('li')).toHaveTextContent('Bob');
         expect(bob.getByRole('status')).toHaveTextContent('Financial data unavailable');
         expect(bob.queryByText(/\$/)).not.toBeInTheDocument();
-        expect(bob.queryByRole('button', { name: 'Text Invoice' })).not.toBeInTheDocument();
+        await user.click(bob.getByRole('button', { name: 'Send to Cedar household' }));
+        expect(screen.queryByRole('menuitem', { name: 'Text invoice…' })).not.toBeInTheDocument();
         expect(queueEmail).not.toHaveBeenCalled();
         expect(createAndPruneShareLink).not.toHaveBeenCalled();
     });
@@ -182,8 +184,8 @@ describe('household integrity consumer contract', () => {
         expect(bob.getByText('Alice & Bob · 2 members')).toBeInTheDocument();
         await user.click(bob.getByText('Cedar household'));
         expect(bob.getByText('Contact').closest('li')).toHaveTextContent('Bob');
-        await user.click(bob.getByRole('button', { name: 'More actions for Cedar household' }));
-        await user.click(screen.getByRole('menuitem', { name: 'Email Invoice' }));
+        await user.click(bob.getByRole('button', { name: 'Send to Cedar household' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Email invoice…' }));
         expect(screen.getByRole('dialog', { name: 'Email Invoice for Bob' })).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Send Email' }));
         expect(control.state.service.createShareLink).toHaveBeenCalledOnce(); // In turn with household changes (#643).
@@ -222,7 +224,8 @@ describe('household integrity consumer contract', () => {
         const view = mount(<DashboardView />);
         const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
         await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: 'Bill Charges' }));
+        await user.click(alice.getByRole('button', { name: 'Adjust Alice' }));
+        await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
         expect(within(screen.getByRole('dialog', { name: 'Bill Charges' })).getAllByText('$12.00')).toHaveLength(2);
         control.held.add(1);
         view.rerender(<MemoryRouter><ToastProvider><DashboardView /></ToastProvider></MemoryRouter>);
@@ -243,7 +246,8 @@ describe('household integrity consumer contract', () => {
         mount(<DashboardView />);
         const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
         await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: 'Bill Charges' }));
+        await user.click(alice.getByRole('button', { name: 'Adjust Alice' }));
+        await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
         control.held.add(1); // Deliberately do not render: exercise the action-time reader.
         await user.click(screen.getByRole('button', { name: 'Bill & Notify' }));
         expect(control.state.service.billDeferredCharges).not.toHaveBeenCalled();
@@ -260,7 +264,8 @@ describe('household integrity consumer contract', () => {
         mount(<DashboardView />);
         const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
         await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: 'Bill Charges' }));
+        await user.click(alice.getByRole('button', { name: 'Adjust Alice' }));
+        await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
         await user.click(screen.getByRole('button', { name: 'Bill & Notify' }));
         expect(control.state.service.billDeferredCharges).toHaveBeenCalledOnce(); // Invoked while valid; never rolled back.
         expect(issueChargeNotice).not.toHaveBeenCalled();
@@ -411,14 +416,14 @@ describe('household integrity consumer contract', () => {
         expect(queueEmail).not.toHaveBeenCalled();
     });
 
-    it.each([['Text Invoice', 'Open Messages', null], ['Generate Share Link', 'Generate & Copy Link', 'More actions for Alice']])(
-        'creates the %s link through the billing service (#643)', async (entry, action, menu) => {
+    it.each([['Text invoice…', 'Open Messages'], ['New share link…', 'Generate & Copy Link']])(
+        'creates the %s link through the billing service (#643)', async (entry, action) => {
             const user = userEvent.setup();
             mount(<DashboardView />);
             const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
             await user.click(alice.getByText('Alice'));
-            if (menu) await user.click(alice.getByRole('button', { name: menu }));
-            await user.click(menu ? screen.getByRole('menuitem', { name: entry }) : alice.getByRole('button', { name: entry }));
+            await user.click(alice.getByRole('button', { name: 'Send to Alice' }));
+            await user.click(screen.getByRole('menuitem', { name: entry }));
             await user.click(screen.getByRole('button', { name: action }));
             expect(control.state.service.createShareLink).toHaveBeenCalledWith(expect.objectContaining({ memberId: 1, billingYearId: '2026' }));
             expect(control.state.service.updateSettings).not.toHaveBeenCalled(); // the link is not saved (#747)
@@ -430,7 +435,8 @@ describe('household integrity consumer contract', () => {
         mount(<DashboardView />);
         const alice = within(screen.getByRole('region', { name: 'Settlement for Alice' }));
         await user.click(alice.getByText('Alice'));
-        await user.click(alice.getByRole('button', { name: 'Bill Charges' }));
+        await user.click(alice.getByRole('button', { name: 'Adjust Alice' }));
+        await user.click(screen.getByRole('menuitem', { name: /^Bill charges/ }));
         await user.click(screen.getByRole('button', { name: 'Bill & Notify' }));
         const deps = issueChargeNotice.mock.calls[0][1];
         deps.createShareLink({ memberId: 1 });

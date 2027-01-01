@@ -7,7 +7,7 @@ import { calculateAnnualSummary, getHouseholdFinancials, getHouseholdRecordedRef
 import { isActionableReview } from '../../lib/validation.js';
 import { getInitials, getGravatarUrl, formatAnnualSummaryCurrency } from '../../lib/formatting.js';
 import StatusBadge, { StatusGlyph } from './StatusBadge.jsx';
-import ActionMenu, { ActionMenuItem } from './ActionMenu.jsx';
+import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from './ActionMenu.jsx';
 import CompanyLogo from './CompanyLogo.jsx';
 import { getHouseholdMemberIds, getHouseholdName } from '../../lib/household.js';
 import Dialog from './Dialog.jsx';
@@ -381,6 +381,17 @@ function MemberRow({ row, solo, isContact, open, onToggle }) {
     );
 }
 
+/** Lucide "history" (ISC), inlined like the other icons. */
+function HistoryIcon() {
+    return (
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="14" height="14" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5M12 7v5l4 2" />
+        </svg>
+    );
+}
+
 /** Keep held household context visible while withholding money and financial entry points. */
 function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability, readOnly, onRecordPayment, onIssueRefund, onTextInvoice, onEmailInvoice, onGenerateShareLink, onManageShareLinks, onViewHistory, onAddCharge, onBillCharges }) {
     const [expanded, setExpanded] = useState(false);
@@ -410,6 +421,9 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
     // reported amount out; it would still refund any other credit the household holds.
     const refundWithheld = available && reopenedRefund.has;
     const showRefundAction = !readOnly && available && credit > 0 && !refundWithheld;
+    // The Adjust menu is left out when neither of its items applies.
+    const showAddCharge = !readOnly && onAddCharge;
+    const showBillCharges = available && !readOnly && onBillCharges && hasPendingCharges;
 
     // A household of one opens straight to its breakdown: its row repeats the header.
     const isBreakdownOpen = id => openBreakdowns[id] ?? !many;
@@ -591,7 +605,7 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                         </p>
                     )}
 
-                    {/* Actions — primary + overflow menu */}
+                    {/* Actions — the state's primary, the Send and Adjust menus, then history */}
                     <div className="settlement-detail-actions">
                         {showPaymentAction && (
                             <button
@@ -609,48 +623,41 @@ function HouseholdCard({ row, getSource, reopenedAdjustmentIds, getAvailability,
                                 Issue Refund
                             </button>
                         )}
+                        <ActionMenu label={'Send to ' + title} triggerText="Send">
+                            {available && <ActionMenuItem onClick={() => onEmailInvoice && onEmailInvoice(member.id, balance <= 0)}>
+                                Email invoice…
+                            </ActionMenuItem>}
+                            {available && member.phone && <ActionMenuItem onClick={() => onTextInvoice && onTextInvoice(member.id)}>
+                                Text invoice…
+                            </ActionMenuItem>}
+                            {available && <ActionMenuSeparator />}
+                            {available && <ActionMenuItem onClick={() => onGenerateShareLink && onGenerateShareLink(member.id)}>
+                                New share link…
+                            </ActionMenuItem>}
+                            <ActionMenuItem onClick={() => onManageShareLinks && onManageShareLinks(member.id)}>
+                                Manage share links…
+                            </ActionMenuItem>
+                        </ActionMenu>
+                        {(showAddCharge || showBillCharges) && (
+                            <ActionMenu label={'Adjust ' + title} triggerText="Adjust">
+                                {showAddCharge && <ActionMenuItem onClick={() => onAddCharge(member.id)}>
+                                    Add usage charge…
+                                </ActionMenuItem>}
+                                {showBillCharges && <ActionMenuItem onClick={() => onBillCharges(member.id)}
+                                    title="Off-cycle-bill this household's deferred charges as a single Charge Notice">
+                                    Bill charges · {formatAnnualSummaryCurrency(pendingCharges.total)}
+                                </ActionMenuItem>}
+                                <ActionMenuSeparator />
+                                <div className="action-menu-note" role="presentation">Service credits are issued from the bill (Manage → Bills).</div>
+                            </ActionMenu>
+                        )}
                         <button
                             className="btn btn-tertiary btn-sm"
                             onClick={() => onViewHistory && onViewHistory(member.id)}
                         >
-                            Payment History
+                            <HistoryIcon />
+                            Payment history
                         </button>
-                        {!readOnly && onAddCharge && (
-                            <button
-                                className="btn btn-tertiary btn-sm"
-                                onClick={() => onAddCharge(member.id)}
-                            >
-                                Add Charge
-                            </button>
-                        )}
-                        {available && !readOnly && onBillCharges && hasPendingCharges && (
-                            <button
-                                className="btn btn-tertiary btn-sm"
-                                onClick={() => onBillCharges(member.id)}
-                                title="Off-cycle-bill this household's deferred charges as a single Charge Notice"
-                            >
-                                Bill Charges
-                            </button>
-                        )}
-                        {available && member.phone && (
-                            <button
-                                className="btn btn-tertiary btn-sm"
-                                onClick={() => onTextInvoice && onTextInvoice(member.id)}
-                            >
-                                Text Invoice
-                            </button>
-                        )}
-                        <ActionMenu label={'More actions for ' + title}>
-                            {available && <ActionMenuItem onClick={() => onEmailInvoice && onEmailInvoice(member.id, balance <= 0)}>
-                                Email Invoice
-                            </ActionMenuItem>}
-                            {available && <ActionMenuItem onClick={() => onGenerateShareLink && onGenerateShareLink(member.id)}>
-                                Generate Share Link
-                            </ActionMenuItem>}
-                            <ActionMenuItem onClick={() => onManageShareLinks && onManageShareLinks(member.id)}>
-                                Manage Share Links
-                            </ActionMenuItem>
-                        </ActionMenu>
                     </div>
                 </div>
             )}
