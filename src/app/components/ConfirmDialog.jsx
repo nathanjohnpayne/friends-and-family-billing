@@ -11,6 +11,7 @@ import Dialog from './Dialog.jsx';
  *   open: boolean,
  *   title: string,
  *   message: import('react').ReactNode,
+ *   children?: import('react').ReactNode,
  *   confirmLabel?: string,
  *   destructive?: boolean,
  *   onConfirm: () => void,
@@ -21,7 +22,7 @@ export default function ConfirmDialog({
     open, title, message,
     confirmLabel = 'Confirm',
     destructive = false,
-    onConfirm, onCancel
+    onConfirm, onCancel, children
 }) {
     const confirmRef = useRef(null);
 
@@ -49,6 +50,7 @@ export default function ConfirmDialog({
             )}
         >
             <p className="confirmation-message">{message}</p>
+            {children}
         </Dialog>
     );
 }

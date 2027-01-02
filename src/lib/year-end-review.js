@@ -72,7 +72,8 @@ export function existingCreditCoverage(result, memberId) {
     };
 }
 
-function relevantCredits(records, billId) {
+/** A bill's active Service Credits: what the review nets against and removing the bill voids (#765). */
+export function relevantCredits(records, billId) {
     return (records || []).filter(record => record && record.kind === 'service_credit' && record.status === 'active' && record.billId === billId);
 }
 

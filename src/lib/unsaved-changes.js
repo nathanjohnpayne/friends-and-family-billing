@@ -83,6 +83,7 @@ export function summarizeUnsavedChanges(baseline, unsaved) {
             p.billName || billName(p.billId),
             p.reason ? '“' + p.reason + '”' : '',
             p.description || '',
+            p.voidedServiceCredits ? 'service credits voided: ' + p.voidedServiceCredits.length : '',
             event.eventType === 'YEAR_STATUS_CHANGED' && p.newStatus ? p.previousStatus + ' → ' + p.newStatus : '',
             p.contactName ? 'contact ' + p.contactName : ''
         ].filter(Boolean).join(' · ');

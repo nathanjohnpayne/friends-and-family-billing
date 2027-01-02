@@ -155,7 +155,7 @@ The single shared carry-forward seam (ADR 0005) rolls a closing year's **undispo
 
 - `addBill` creates a bill with a unique ID defaulting to monthly frequency, emits `BILL_CREATED` event, rejects empty names and zero/negative amounts, accepts annual frequency, rejects non-http(s) website URLs, and accepts valid or empty websites.
 - `updateBill` updates fields, emits `BILL_UPDATED` events per changed field, skips events for unchanged fields, rejects invalid/NaN amounts, coerces string amounts to numbers, and validates website URLs.
-- `removeBill` removes the bill and emits `BILL_DELETED` event with the bill name.
+- `removeBill` removes the bill and emits `BILL_DELETED` event with the bill name. In the same state update and save it sets `status: 'voided'` on every active Service Credit whose `billId` is the bill (#765), and the event lists them in `payload.voidedServiceCredits: [{ adjustmentId, memberId, amount }]`. The field is absent when nothing was voided.
 - `toggleBillMember` adds or removes a member from a bill, emits `MEMBER_ADDED_TO_BILL` or `MEMBER_REMOVED_FROM_BILL` events, and throws for non-existent bills.
 
 #### Payments

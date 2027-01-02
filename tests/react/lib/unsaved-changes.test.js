@@ -66,6 +66,18 @@ describe('summarizeUnsavedChanges', () => {
         ]);
     });
 
+    it('says a removed bill took its Service Credits with it (#765)', () => {
+        const before = baseline();
+        before.owedAdjustments = [{ id: 'sc1', memberId: 1, billId: 'mm', kind: 'service_credit', status: 'active', amount: 4 }];
+        const unsaved = { ...structuredClone(before), bills: [] };
+        unsaved.owedAdjustments[0].status = 'voided';
+        unsaved.billingEvents.push({ id: 'e1', eventType: 'BILL_DELETED', timestamp: '2026-11-10T15:10:00Z', payload: {
+            billId: 'mm', billName: 'Meridian Music', amount: 12, voidedServiceCredits: [{ adjustmentId: 'sc1', memberId: 1, amount: 4 }] } });
+        expect(summarizeUnsavedChanges(before, unsaved)).toEqual([
+            { kind: 'event', label: 'Bill removed', detail: 'Meridian Music · service credits voided: 1', amount: 12, at: '2026-11-10T15:10:00Z' }
+        ]);
+    });
+
     it('treats a missing baseline as empty', () => {
         const labels = summarizeUnsavedChanges(null, baseline()).map(c => c.label);
         expect(labels).toContain('Member added');

@@ -1438,6 +1438,16 @@ describe('resolveShareToken carried-items reconciliation (#602)', () => {
         assert.deepEqual(Object.keys(result.response).sort(), ['billingYearId', 'carriedItems', 'linkedMembers', 'memberId', 'memberName', 'ownerId', 'paymentSummary', 'scopes', 'summary', 'year']);
     });
 
+    it('drops the Service Credits a removed bill voided, and the cached ones (#765)', async (t) => {
+        // The stored year after removing a $120 bill that carried a $100 credit.
+        const result = await resolveCarriedShare(t, { refreshOnly: true, cached: { serviceCredits: { items: [{ amount: 100 }], total: 100 } },
+            owedAdjustments: [{ id: 'c1', memberId: 1, billId: 101, kind: 'service_credit', status: 'voided', amount: 100, reason: 'Outage' }],
+            yearOverrides: { bills: [{ id: 102, name: 'Harbor Storage', amount: 60, billingFrequency: 'annual', members: [1] }] } });
+        assert.equal(result.response.paymentSummary.combinedAnnualTotal, 60);
+        assert.ok(!Object.hasOwn(result.response, 'serviceCredits'));
+        assert.ok(!Object.hasOwn(result.cache, 'serviceCredits'));
+    });
+
     it('does not expose carried data without summary scope and deletes an old cached value', async (t) => {
         const result = await resolveCarriedShare(t, {
             owedAdjustments: [{ memberId: 1, kind: 'carry_opening', status: 'carried_in', amount: -20, fromYear: '2026' }],

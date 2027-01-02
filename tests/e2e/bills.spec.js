@@ -84,6 +84,29 @@ test('Edit split saves each tick and Done keeps focus', async ({ page }) => {
     await expect(music).toContainText('3 members · $6.00 per person monthly');
 });
 
+test('removing a bill with many service credits keeps its buttons in view on a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+        for (let i = 1; i <= 4; i++) window.__E2E_SERVICE__.recordServiceCredit({ billId: 101, amount: 30, reason: 'Outage ' + i + ', four days without coverage across the whole region' });
+    });
+    await button(page, 'Actions for Northline Mobile').click();
+    await page.getByRole('menuitem', { name: 'Remove bill…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Remove bill' });
+    await expect(dialog).toContainText('Its 24 active service credits, $120.00 in total, will be voided.');
+    await expect(dialog.getByRole('listitem')).toHaveCount(24);
+    await expect(button(page, 'Remove')).toBeInViewport({ ratio: 1 });
+    await expect(button(page, 'Cancel')).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    // The keyboard reaches the end of the list: Tab wraps from Remove to it.
+    await expect(dialog.getByRole('listitem').last()).not.toBeInViewport();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('End');
+    await expect(dialog.getByRole('listitem').last()).toBeInViewport();
+    await button(page, 'Remove').click();
+    await expect(card(page, 'Northline Mobile')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__E2E_SERVICE__.getState().owedAdjustments.map(row => row.status))).toEqual(Array(24).fill('voided'));
+});
+
 test('on a phone the page does not scroll sideways and the last menu clears the tab bar', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const trigger = button(page, 'Actions for Meridian Music');

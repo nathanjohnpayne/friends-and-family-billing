@@ -64,7 +64,7 @@ Covers shared, reusable UI components and contexts used across the application: 
 ### ConfirmDialog
 
 - Renders nothing when `open` is false.
-- Renders title, message, confirm button (with custom label), and Cancel button when open.
+- Renders title, message, any `children` under the message, confirm button (with custom label), and Cancel button when open.
 - Calls `onConfirm` on confirm button click.
 - Calls `onCancel` on Cancel click, Escape key, or overlay click.
 - Supports destructive styling via `destructive` prop and primary styling by default.

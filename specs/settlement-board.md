@@ -16,6 +16,7 @@ Covers the settlement board component for tracking household payment status, the
 - `tests/react/components/PaymentHistoryDialog.test.jsx`
 - `tests/react/views/BillsTab.test.jsx`
 - `tests/react/views/BillsTab.service.test.jsx`
+- `tests/react/views/BillsTab.removeBill.test.jsx`
 - `tests/e2e/bills.spec.js`
 - `tests/react/views/DashboardView.test.jsx`
 
@@ -123,6 +124,7 @@ Covers the settlement board component for tracking household payment status, the
 - Frequency conversion confirms the current and target frequency and amount, then calls `service.updateBill` with the converted values.
 - The website dialog calls `service.updateBill` on save; a refusal keeps it open with the error.
 - "Remove bill…" confirms, calls `service.removeBill`, and moves focus to the "Bills" heading.
+- **Removing a bill voids its active Service Credits (#765).** When the bill has any, the confirmation also says how many there are and their total, that they will be voided and that what members owe may go up, and lists each one: member, amount and reason (one line, cut when long). A long list scrolls while the buttons stay in view. The list is read from the live state, so it names what confirming voids even if a credit changed while the dialog was open. A bill with no active Service Credit gets the plain "Remove <bill>?". Each voided credit keeps its row on the ledger with `status: 'voided'`; nothing is deleted. Credits on other bills, credits already voided and Usage Charges (True-ups included) are left alone. What a credit already carried into another year stays there.
 - With no bills the empty state reads "No bills yet".
 
 ### DashboardView
