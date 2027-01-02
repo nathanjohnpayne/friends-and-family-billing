@@ -63,26 +63,27 @@ Never use `op-preflight --mode all`/deploy exports, `npm run deploy`, local pred
 
 ## Functions guarantee and limits
 
-The producer emits artifact metadata schema `3`. Its exact Functions source set
+The producer emits artifact metadata schema `4`. Its exact Functions source set
 is `index.js`, `billing.js`, `package.json`, `package-lock.json`, `functions.yaml`,
 `money.js`, `money.mjs`, `household-money.js` and `household-money.mjs`. The
 household wrapper loads `household-money.mjs`, which imports `money.mjs`; the
 separate `money.js` wrapper loads `money.mjs`. Further dependencies require
 explicit reviewed admission. No caller-supplied list or wildcard registers files.
 
-The trusted consumer also accepts retained schema `2` artifacts with the same nine
+The trusted consumer also accepts retained schema `3` and `2` artifacts with the same nine
 files and retained schema `1` artifacts with exactly the
 original five files (`index.js`, `billing.js`, `package.json`, `package-lock.json`,
 `functions.yaml`). Schema/file-set mismatches and unknown schemas fail closed.
-Each schema is bound to one Functions SDK: schemas `1` and `2` to 7.4.0, schema `3`
+Each schema is bound to one Functions SDK: schemas `1` and `2` to 7.4.0, schemas `3` and `4`
 to 7.4.1, whose manifest also resets `secretEnvironmentVariables` on every endpoint
 that declares no secret. A Functions SDK upgrade therefore needs a new reviewed
-schema, and a mismatched SDK or manifest shape fails closed.
+schema, and a mismatched SDK or manifest shape fails closed. Schema `4` requires
+trigger retries on `processMailQueue`; schemas `1` to `3` require them off.
 All variants retain the same repository, revision, digest, attestation and tool
 checks; every admitted source file except generated `functions.yaml` is compared
 with the original git bytes at that full revision, even for other deploy targets.
 The declared schema stays bound through the selected-stage copy, credential
-consumer and final Firebase launch; a reduced schema 2 or 3 tree cannot become schema 1.
+consumer and final Firebase launch; a reduced schema 2, 3 or 4 tree cannot become schema 1.
 Copied files must match the selected target's original attested metadata hashes;
 copied bytes never establish replacement expected hashes for later checks.
 
@@ -134,7 +135,7 @@ Without an available archive the entrypoint stops before it reads the deployment
 
 The build workflow keeps `ffb-deploy-<full-source-SHA>` for 30 days (`retention-days: 30` in `.github/workflows/build-artifact.yml`). Once it has expired or been deleted, the entrypoint cannot deploy that revision. Restore the behavior you want as a new `main` revision:
 
-1. **Open a revert PR.** It goes through normal review; never push to `main` directly. Revert the unwanted change but keep the current artifact tooling, even where that change touched it: `.github/workflows/build-artifact.yml`, `scripts/*artifact*`, `scripts/build-isolation-probe.cjs`, `scripts/check-functions-*.cjs` and `tests/deploy_artifact_test.py`. Also keep what that tooling requires of the source: the Functions SDK version and packaged files in [Functions guarantee and limits](#functions-guarantee-and-limits), the exact Functions endpoints that `scripts/deploy-artifact.py` lists, and no deploy hooks in `firebase.json`. The PR runs the same build and archive checks, so an incompatible revert fails there; it publishes no archive.
+1. **Open a revert PR.** It goes through normal review; never push to `main` directly. Revert the unwanted change but keep the current artifact tooling, even where that change touched it: `.github/workflows/build-artifact.yml`, `scripts/*artifact*`, `scripts/build-isolation-probe.cjs`, `scripts/check-functions-*.cjs` and `tests/deploy_artifact_test.py`. Also keep what that tooling requires of the source: the Functions SDK version and packaged files in [Functions guarantee and limits](#functions-guarantee-and-limits), the exact Functions endpoints and settings that `scripts/deploy-artifact.py` lists, and no deploy hooks in `firebase.json`. The PR runs the same build and archive checks, so an incompatible revert fails there; it publishes no archive.
 2. **Merge, then wait for the build.** The merge starts **Build deployment artifact** on `main`, which builds and attests the new revision. A run cancelled because later merges queued behind it publishes nothing: re-run it, or use a later successful `main` revision and get approval for everything that revision contains.
 3. **Verify and deploy the new revision.** Run `--verify-only` with the full SHA of the successful revision from step 2 (the merge commit, or the later one you chose), get approval for that SHA and target, then deploy that one target. Approval for the old revision does not carry over.
 
@@ -287,12 +288,45 @@ Queue documents cannot carry pre-rendered HTML or a reply-to address; the HTML b
 - **Secret:** `RESEND_API_KEY` (Firebase Functions secret via `defineSecret`)
 - **Document schema (input):** `{ to: string, subject: string, body: string, uid: string, status: 'pending', createdAt: Timestamp }` (Admin SDK writers also set `origin: 'server'`)
 - **Document schema (output):** Updated with `{ status: 'sent', resendId: string, processedAt: Timestamp }` or `{ status: 'error', error: string, processedAt: Timestamp }`
-- **Claim lease:** the claim writes a server-timestamp `claimedAt` and a random `claimId` (Admin SDK only; the rules reject both from clients). A later delivery of the creation event may take over a `processing` document once the claim is 10 minutes old, which is longer than the 9-minute maximum timeout of an event-driven function. An invocation records its outcome only while its `claimId` is still on the document. `sent`, `error`, a claim without a valid `claimedAt`, and any document with a field outside the generic mail set (which covers versioned Charge Notice intents, ADR 0012) are never reclaimed.
-- **Duplicate sends:** every send passes the Resend idempotency key `mailQueue/{docId}`, which [Resend keeps for 24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so a takeover after an accepted but unrecorded send returns the original email instead of sending another. A document 23 or more hours old is not re-sent: it is settled as `error` with "Email delivery was interrupted and could not be confirmed."
-- **What the lease does not do:** trigger retries are off (`retry: false`, pinned by `scripts/deploy-artifact.py`), so [the platform drops the event when an invocation crashes or times out](https://firebase.google.com/docs/functions/retries). The lease lets a later delivery recover the document but does not cause one. Without a duplicate delivery after the lease expires, a document abandoned mid-send stays in `processing`; check Resend for the email before sending it again by hand.
+- **Claim lease:** the claim writes a server-timestamp `claimedAt` and a random `claimId` (Admin SDK only; the rules reject both from clients). A later delivery of the creation event may take over a `processing` document once the claim is 10 minutes old, which is longer than the 9-minute maximum timeout of an event-driven function. An invocation records its outcome only while its `claimId` is still on the document. While the lease is live, any other delivery fails on purpose so that it comes back later. `sent`, `error`, a claim without a valid `claimedAt`, and any document with a field outside the generic mail set (which covers versioned Charge Notice intents, ADR 0012) are never reclaimed.
+- **Duplicate sends:** every send passes the Resend idempotency key `mailQueue/{docId}`, which [Resend keeps for 24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so a takeover after an accepted but unrecorded send returns the original email instead of sending another. If a release changed the rendered email between the two attempts, Resend refuses the reused key with a 409 and sends nothing; the document then ends as `error` although the first email went out. A document 23 or more hours old is not re-sent: it is settled as `error` with "Email delivery was interrupted and could not be confirmed."
+- **Trigger retries:** on (`retry: true`; `scripts/deploy-artifact.py` refuses an artifact that has them off here or on anywhere else). When an invocation is rejected, crashes or times out, the platform [delivers the event again for 24 hours](https://firebase.google.com/docs/functions/retries), waiting [10 seconds at first and at most 600 seconds](https://docs.cloud.google.com/eventarc/docs/retry-events) between attempts. So a document abandoned mid-send is taken over within about 20 minutes, without anyone stepping in. The function rejects on purpose only when a later delivery can make progress:
+
+  | What the delivery finds | Result | Document |
+  |---|---|---|
+  | Another claim's lease is still live | Rejects, retried after the lease | Unchanged |
+  | The claim transaction failed | Rejects, retried | Unchanged; if the claim was saved and only its response was lost, `processing` until the lease ends |
+  | The outcome (`sent` or `error`) could not be saved | Rejects, retried after the lease | `processing`; the next attempt repeats the work under the same Resend key |
+  | Invalid fields, sender policy refusal, Resend error, or an exception before the send | Returns | `error` |
+  | The claim expired and the document is 23 or more hours old | Returns | `error`, not re-sent |
+  | `sent`, `error`, a versioned Charge Notice intent, a claim without a valid `claimedAt`, or no document | Returns | Unchanged |
+
+  The function can therefore keep failing for at most the platform's 24 hours. A document that fails every time is settled as `error` by the first delivery that finds an expired claim after hour 23. It stays `processing` (or `pending`, if it was never claimed) only if every delivery in that last hour fails too, for example during a Firestore outage; check Resend for the email before sending it again by hand.
+- **Documents claimed before the lease existed (#471):** they have no `claimedAt`, so nothing shows whether their email went out. They are never reclaimed, and turning retries on does not bring back their dropped events. They stay in `processing` until someone checks Resend and decides.
 - **Client helper:** `queueEmail()` in `src/lib/mail.js` — writes the document and listens for status changes via `onSnapshot`. Times out after 30 seconds.
 
 ### Deploying Functions
+
+<a id="first-deploy-with-mail-retries"></a>
+
+**First deploy with mail retries.** Firebase CLI 16.0.1 refuses a non-interactive deploy that newly turns retries on for a function, with `Pass the --force option to deploy functions with a failure policy`. It stops before it uploads or changes any function. So once, when the live `processMailQueue` still has retries off, an approved Functions deploy takes two commands:
+
+```bash
+./scripts/deploy-artifact.sh --sha <approved-full-main-revision> --target functions --enable-mail-retry
+./scripts/deploy-artifact.sh --sha <approved-full-main-revision> --target functions
+```
+
+The first deploys `processMailQueue` alone, with `--only functions:default:processMailQueue --force`. The second is the normal deploy of every function; it needs no `--force` because retries are already on. Get approval for both. The same two commands apply after a rollback to an artifact with retries off (schema 3 or older).
+
+`--force` also approves everything else the CLI would stop to ask about, which is why the entrypoint sends it only with that one-function selector and never for `--target functions` as a whole:
+
+| `--force` also approves | With the one-function selector |
+|---|---|
+| Deleting live functions missing from the source | Only an extra copy of `processMailQueue` in another region, or one named `processMailQueue-…` |
+| Deleting, or changing despite warnings, extensions defined in Functions code | Only one named `processMailQueue`, and the manifest may declare none |
+| Unsafe trigger-type changes, a higher minimum-instance bill, and enabling extra APIs | None: the manifest check pins the trigger type, no minimum instances and no extra APIs |
+| Creating, changing or deleting a managed service account or its roles | None: the manifest check admits no roles, and a filtered deploy never deletes the account |
+| Setting a 1-day clean-up policy for old container images when the region has none | Still applies; without `--force` the CLI reports an error after deploying instead |
 
 Use the exact-revision, explicit `functions` target above. Do not combine it with Hosting/rules or fall back to service-account keys, browser login or a `gcloud` access token. A failure stops the attempt for diagnosis; it does not authorize another authentication source.
 
