@@ -113,6 +113,9 @@ describe('a member with money on record is kept', () => {
         ['an opening credit', { owedAdjustments: [opening(SAM, -30)] }, ['1 balance carried in from the year before$30.00 credit'], STAYS_ONE],
         ['an opening charge', { owedAdjustments: [opening(SAM, 30)] }, ['1 balance carried in from the year before$30.00 owed'], STAYS_ONE],
         ['a row of an unknown kind', { owedAdjustments: [{ ...charge('deferred'), kind: 'constructor' }] }, ['1 other record$12.00'], STAYS_ONE],
+        ['a voided row of an unknown kind', { owedAdjustments: [{ ...charge('voided'), kind: 'future_charge' }] }, ['1 other record$12.00'], STAYS_ONE],
+        ['a cancelled credit of an unknown type', { creditAdjustments: [{ ...refund('cancelled'), type: 'future_credit' }] }, ['1 other record$20.00'], STAYS_ONE],
+        ['a charge row with a payment’s kind', { owedAdjustments: [{ ...charge('deferred'), kind: 'payment' }] }, ['1 other record$12.00'], STAYS_ONE],
         ['a charge of an unknown status', { owedAdjustments: [charge('paused')] }, ['1 usage charge$12.00'], STAYS_ONE],
         ['a charge whose amount is missing', { owedAdjustments: [charge('deferred', undefined)].map(({ amount: _amount, ...row }) => row) }, ['1 usage chargeamount unreadable'], STAYS_ONE],
         ['a payment marked reversed without its reversal', { payments: [payment('p', SAM, 20, { reversed: true })] }, ['Payment records that do not match up'], STAYS_MANY],
@@ -155,6 +158,12 @@ describe('a member with money on record is kept', () => {
         expect(findRemovalBlock({ familyMembers: MEMBERS, owedAdjustments: [seed] }, TOBI).records)
             .toEqual([{ label: '1 balance carried in from the year before', amount: '$3.00 credit' }]);
         expect(findRemovalBlock({ familyMembers: MEMBERS, owedAdjustments: [{ ...seed, status: 'voided' }] }, TOBI)).toBeNull();
+
+        // A line of their own counts too, and its own details are not added to it.
+        const both = { ...seed, amount: -3, items: [...seed.items,
+            { sourceId: 'x2', kind: 'usage_charge', memberId: TOBI, amount: 5, detail: [{ sourceId: 'd2', memberId: TOBI, amount: 5 }] }] };
+        expect(findRemovalBlock({ familyMembers: MEMBERS, owedAdjustments: [both] }, TOBI).records)
+            .toEqual([{ label: '1 balance carried in from the year before', amount: '$2.00 owed' }]);
     });
 });
 

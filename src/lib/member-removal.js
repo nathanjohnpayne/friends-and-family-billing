@@ -4,7 +4,7 @@
  *
  * A row blocks when a total can still read it: a voided charge, credit or carried
  * balance, a cancelled refund and a fully reversed payment do not. Anything the app
- * does not recognise blocks.
+ * does not recognise blocks, whatever its status.
  */
 import { projectHouseholdMoney } from './household-money.js';
 
@@ -18,11 +18,13 @@ const KINDS = {
     other: ['other record', 'other records']
 };
 
-/** The lines of a household's carried balance that name this member; their details only when no line does. */
+const OWED_KINDS = ['usage_charge', 'service_credit', 'carry_opening'];
+const CREDIT_TYPES = ['refund', 'carry_forward'];
+
+/** What a household's carried balance says about this member: each line naming them, else that line's details that do. */
 function linesNaming(seed, memberId) {
     const named = rows => (Array.isArray(rows) ? rows : []).filter(row => row && row.memberId === memberId);
-    const lines = named(seed.items);
-    return lines.length > 0 ? lines : (Array.isArray(seed.items) ? seed.items : []).flatMap(item => named(item?.detail));
+    return (Array.isArray(seed.items) ? seed.items : []).flatMap(item => (item?.memberId === memberId ? [item] : named(item?.detail)));
 }
 
 const total = rows => rows.reduce((sum, row) => sum + (typeof row.amount === 'number' ? row.amount : NaN), 0);
@@ -42,21 +44,24 @@ export function findRemovalBlock({ familyMembers, payments, owedAdjustments, cre
     const mine = row => row && row.memberId === memberId;
     const found = new Map();
     const add = (kind, amount) => {
-        const key = Object.hasOwn(KINDS, kind) ? kind : 'other';
-        found.set(key, [...(found.get(key) || []), { amount }]);
+        found.set(kind, [...(found.get(kind) || []), { amount }]);
     };
 
     const paymentRows = (payments || []).filter(mine);
     paymentRows.filter(row => row.type !== 'reversal' && !row.reversed).forEach(row => add('payment', row.amount));
     for (const row of owedAdjustments || []) {
-        if (!row || row.status === 'voided') continue;
-        if (mine(row)) { add(row.kind, row.amount); continue; }
+        const known = OWED_KINDS.includes(row?.kind);
+        if (!row || (known && row.status === 'voided')) continue;
+        if (mine(row)) { add(known ? row.kind : 'other', row.amount); continue; }
         // The household's carried balance sits on its contact, but names each member's
         // lines; without that member the whole household's money is held.
         const lines = row.kind === 'carry_opening' ? linesNaming(row, memberId) : [];
         if (lines.length > 0) add('carry_opening', total(lines));
     }
-    (creditAdjustments || []).filter(row => mine(row) && row.status !== 'cancelled').forEach(row => add(row.type, row.amount));
+    for (const row of (creditAdjustments || []).filter(mine)) {
+        const known = CREDIT_TYPES.includes(row.type);
+        if (!known || row.status !== 'cancelled') add(known ? row.type : 'other', row.amount);
+    }
 
     const records = Object.keys(KINDS).filter(kind => found.has(kind)).map(kind => {
         const rows = found.get(kind);
