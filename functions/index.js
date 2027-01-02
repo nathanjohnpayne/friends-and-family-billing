@@ -37,6 +37,7 @@ function setCors(req, res) {
 }
 
 const { computeMemberSummary, computeHouseholdBillTotal, buildPendingChargesForShare, buildPaymentHistoryForShare, projectMemberDisputes, getServiceCreditTotalForMember, buildServiceCreditsForShare, getHouseholdOpeningBalance, buildCarriedItemsForShare } = require("./billing");
+const { ADMISSION_PROTOCOL, MONEY_PROJECTION_VERSION, buildPublicMoneyPayload, publicMoneyDigestInput, publicMoneySourceInput, publicPaymentMethods } = require("./household-money");
 
 const EVIDENCE_URL_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
 
@@ -497,7 +498,120 @@ function filterMemberRefundNotices(docs, memberId) {
     }));
 }
 
+// ── Share admission (#675, ADR 0010 § Public cache admission protocol) ───────
+//
+// Inactive: nothing calls admitShareVisit until #676 switches resolveShareToken
+// to it. One transaction reads the live token, the year, the year's requests,
+// the cached document and its private certificate, then writes only the last two.
+
+const ADMISSION_MAX_AGE_MS = 60 * 60 * 1000;
+/** Cached fields that a response does not take from the cache. */
+const CACHE_ONLY_FIELDS = ["accessCount", "expiresAt", "lastAccessedAt", "paymentMethods", "revoked", "updatedAt"];
+
+const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
+
+/**
+ * Whether the cached document is the available money this server certified, within
+ * the hour, for exactly this source. It compares; it never judges money. Anything
+ * missing, malformed or different means a fresh projection.
+ */
+function isCertifiedMoney(cached, certificate, identity, sourceDigest) {
+  if (!cached || !certificate) return false;
+  if (cached.financialState !== "available" || cached.moneyProjectionVersion !== MONEY_PROJECTION_VERSION) return false;
+  const age = certificate.projectedAt instanceof Timestamp ? Date.now() - certificate.projectedAt.toMillis() : NaN;
+  if (!(age >= 0 && age <= ADMISSION_MAX_AGE_MS)) return false;
+  const expected = { protocol: ADMISSION_PROTOCOL, ...identity, sourceDigest };
+  if (Object.keys(expected).some((key) => certificate[key] !== expected[key])) return false;
+  try {
+    return certificate.payloadDigest === sha256(publicMoneyDigestInput(cached));
+  } catch {
+    return false; // the cached document has an unknown field or an unsupported value
+  }
+}
+
+/**
+ * Admit one visit to a share link and count it once.
+ *
+ * Unchanged, certified, available money is served from the cache. Everything else,
+ * unavailable money included, is projected from the year read here, published and
+ * certified. Payment methods and Review Requests always come from this read, so a
+ * reused copy never hides a reply or shows a removed method. Requests are never
+ * stored in the public document.
+ *
+ * @param {string} hash  the token's SHA-256 hash
+ * @param {{ fresh?: boolean }} [options]  fresh: the visitor pressed Try again, so project
+ * @returns {Promise<Object>} one of
+ *   { ok: true, payload }                                  a committed admission
+ *   { ok: false, status, error, canRequestLink? }          a refusal; nothing is written
+ *   { ok: false, status: 503, error, recoverable: true }   nothing was committed, or the
+ *                                                          result of the commit is unknown
+ */
+async function admitShareVisit(hash, { fresh = false } = {}) {
+  const cacheRef = db.collection("publicShares").doc(hash);
+  const certificateRef = db.collection("shareCacheAdmissions").doc(hash);
+  try {
+    return await db.runTransaction(async (tx) => {
+      const tokenDoc = await tx.get(db.collection("shareTokens").doc(hash));
+      if (!tokenDoc.exists) return { ok: false, status: 404, error: "This link is invalid or has been removed." };
+      const token = tokenDoc.data();
+      const refusal = shareLinkRefusal(token);
+      if (refusal) return { ok: false, status: 403, error: refusal, canRequestLink: true };
+
+      const yearDoc = await tx.get(db.collection("users").doc(token.ownerId).collection("billingYears").doc(token.billingYearId));
+      if (!yearDoc.exists) return { ok: false, status: 404, error: "Billing data not found." };
+      // Every request of the year, as the board reads them: no `in` limit, id type or
+      // index can leave out a report that reopens this household's credit.
+      const [requestDocs, cacheDoc, certificateDoc] = await Promise.all([
+        tx.get(db.collection("users").doc(token.ownerId).collection("billingYears").doc(token.billingYearId).collection("disputes")),
+        tx.get(cacheRef),
+        tx.get(certificateRef),
+      ]);
+
+      const source = yearDoc.data();
+      const requests = requestDocs.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      const cached = cacheDoc.data();
+      const identity = { ownerId: token.ownerId, billingYearId: token.billingYearId, memberId: token.memberId };
+      const scopes = Array.isArray(token.scopes) ? token.scopes : ["summary:read", "paymentMethods:read"];
+      const paymentMethods = source.settings?.paymentMethods;
+      const context = { ...identity, year: { ...source, id: token.billingYearId }, scopes, expiresAt: token.expiresAt || null,
+        refundNotices: requests, paymentMethods };
+      // Requests are shown to the token's own member only (ADR 0005).
+      const history = {
+        ...(scopes.includes("refunds:read") ? { refundNotices: filterMemberRefundNotices(requests, token.memberId) } : {}),
+        ...(scopes.includes("disputes:read") ? { disputes: projectMemberDisputes(requests.filter((d) => d.memberId === token.memberId)) } : {}),
+      };
+      const visit = {
+        accessCount: (Number.isFinite(cached?.accessCount) ? cached.accessCount : 0) + 1,
+        lastAccessedAt: FieldValue.serverTimestamp(),
+      };
+      // Throws for a value without a safe text: without a digest nothing can be certified.
+      const sourceDigest = sha256(publicMoneySourceInput(source, context));
+
+      if (!fresh && !scopes.includes("refunds:read") && isCertifiedMoney(cached, certificateDoc.data(), identity, sourceDigest)) {
+        const methods = publicPaymentMethods(paymentMethods, scopes);
+        tx.update(cacheRef, { ...visit, paymentMethods: methods.paymentMethods || FieldValue.delete() });
+        const money = Object.fromEntries(Object.entries(cached).filter(([key]) => !CACHE_ONLY_FIELDS.includes(key)));
+        return { ok: true, payload: { ...money, ...methods, ...history } };
+      }
+
+      const payload = buildPublicMoneyPayload(source, context);
+      if (!payload) return { ok: false, status: 404, error: "Member not found in billing data." };
+      const envelope = { ...payload, expiresAt: context.expiresAt, revoked: false };
+      const payloadDigest = sha256(publicMoneyDigestInput(envelope));
+      // A full replacement: no older money, scope or request survives in the public document.
+      tx.set(cacheRef, { ...envelope, ...visit, updatedAt: FieldValue.serverTimestamp() });
+      tx.set(certificateRef, { protocol: ADMISSION_PROTOCOL, ...identity, sourceDigest, payloadDigest, projectedAt: Timestamp.now() });
+      return { ok: true, payload: { ...payload, ...history } };
+    });
+  } catch {
+    // The cause can quote a source value or a document path, so it goes nowhere.
+    console.error("Share admission failed.");
+    return { ok: false, status: 503, error: "We can’t load this page right now. Please try again.", recoverable: true };
+  }
+}
+
 exports._testHelpers = {
+  admitShareVisit,
   validateToken,
   validateDisputeInput,
   findDisputableBill,
