@@ -74,7 +74,7 @@ describe('SettingsView payment methods → share sync', () => {
         const user = userEvent.setup();
         render(<ToastProvider><SettingsView /></ToastProvider>);
 
-        await user.click(screen.getAllByRole('button', { name: 'Set as preferred' })[1]);
+        await user.click(screen.getByRole('button', { name: 'Set preferred: Zelle' }));
 
         expect(mockService.updateSettings).toHaveBeenCalledWith({ paymentMethods: expect.any(Array) });
         expect(await screen.findByText('Payment methods updated')).toBeInTheDocument();
@@ -104,28 +104,28 @@ describe('SettingsView payment-method switch (#575 F14)', () => {
         mockService.updateSettings.mockClear();
     });
 
-    it('exposes each On / Off control as a switch with a visible state word', () => {
+    it('exposes each Shown / Hidden control as a switch with a visible state word', () => {
         render(<ToastProvider><SettingsView /></ToastProvider>);
 
         const switches = screen.getAllByRole('switch');
         expect(switches).toHaveLength(2);
         switches.forEach(sw => expect(sw).toBeChecked());
         // The state is also written out, so it is never carried by colour alone.
-        expect(screen.getAllByText('On')).toHaveLength(2);
-        expect(screen.queryByText('Off')).not.toBeInTheDocument();
+        expect(screen.getAllByText('Shown')).toHaveLength(2);
+        expect(screen.queryByText('Hidden')).not.toBeInTheDocument();
     });
 
-    it('names each switch by its payment method, not by its On / Off state word', () => {
+    it('names each switch by its payment method, not by its Shown / Hidden state word', () => {
         render(<ToastProvider><SettingsView /></ToastProvider>);
 
         // The switch role already announces on / off; the name has to say which
         // method it controls, and must not change when the state flips.
         expect(screen.getByRole('switch', { name: 'Venmo' })).toBeChecked();
         expect(screen.getByRole('switch', { name: 'Zelle' })).toBeChecked();
-        expect(screen.queryByRole('switch', { name: 'On' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'Shown' })).not.toBeInTheDocument();
     });
 
-    it('turns a method Off from the keyboard', async () => {
+    it('hides a method from the keyboard', async () => {
         const user = userEvent.setup();
         render(<ToastProvider><SettingsView /></ToastProvider>);
 
@@ -151,13 +151,13 @@ describe('SettingsView headings', () => {
         render(<ToastProvider><SettingsView /></ToastProvider>);
         expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
         expect(screen.getByText('Billing years and the payment methods shown on invoices and share pages.')).toBeInTheDocument();
-        expect(screen.getByRole('heading', { level: 3, name: 'Payment Methods' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 2, name: 'Payment Methods' })).toBeInTheDocument();
     });
 
     it('renders the Billing year controls above the payment methods (the Year-End Review entry point, #609)', () => {
         render(<ToastProvider><SettingsView /></ToastProvider>);
         const controls = screen.getByRole('region', { name: 'Billing year controls' });
-        const methods = screen.getByRole('heading', { level: 3, name: 'Payment Methods' });
+        const methods = screen.getByRole('heading', { level: 2, name: 'Payment Methods' });
         expect(controls.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 });

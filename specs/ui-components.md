@@ -21,17 +21,15 @@ Covers shared, reusable UI components and contexts used across the application: 
 
 ### PaymentMethodsManager
 
-- Renders "Payment Methods" section heading with hint text explaining On/Off toggle behavior.
-- Renders existing payment methods with type icons and labels.
-- QR code badges render inline without a colored background; show "QR code uploaded" tooltip on hover.
+- Renders one row per method, preferred first and then by label. Every state reads in words: "Preferred" and "QR code" chips beside the name (the QR chip also when only `hasQrCode` is set), and "Shown" or "Hidden" for visibility. A long label or detail wraps.
+- Each editable row has a "Set preferred" text button (absent on the preferred method), a switch named by the method with "Shown" or "Hidden" beside it, and an action menu with Edit and Remove (keyboard behavior as in the other row menus).
 - Supports 7 payment method types: Venmo, Zelle, Cash App, PayPal, Apple Cash, Check, Other. Check has distinct fields (name, address, phone) instead of handle/URL.
-- Add Payment Method dropdown filters out already-configured method types. When all types are configured, shows "All payment methods configured." instead of the add controls.
-- Shows toggle (On/Off) for each method; toggling calls `onUpdate` with the updated enabled state.
-- Three-dot action menu on each method with Edit and Remove options.
-- Edit dialog validates E.164 phone and http(s) URL; supports QR code upload.
+- The add row offers only types not yet configured and names the others still available. When all types are configured, shows "All payment methods configured." instead.
+- Edit dialog: every field is labelled; it validates E.164 phone, http(s) URL and the check mailing address. A failed save shows the message under the field it names, marks only that field invalid, ties the message to it and focuses it. QR upload (PNG or JPEG), replace and remove, with a preview.
 - Remove confirmation dialog; calls `onUpdate` with the method filtered out.
-- Hides mutation controls (add, toggle, edit, remove) when `readOnly` is true.
-- Used on the Settings page; no longer rendered on the Invoicing tab.
+- When `readOnly`, there is no switch, "Set preferred", menu or add row; the row states stay readable.
+- `embedded` (Invoicing's "Configure" dialog) drops the card and the "Payment Methods" heading, which the dialog title already carries.
+- Used on the Settings page and in the Invoicing tab's "Configure" dialog (`tests/react/views/SettingsView.integration.test.jsx`). At 600 px and below a row's controls wrap under its detail and are 44 px touch targets (`tests/e2e/settings.spec.js`).
 
 ## Acceptance Criteria
 
@@ -54,12 +52,9 @@ Covers shared, reusable UI components and contexts used across the application: 
 
 ### BillingYearSelector
 
-- Renders a year selector combobox with all available billing years.
-- Calls `switchYear` when the selection changes.
-- Shows only backward transitions: "Back to Open" for settling years, "Reopen to Settling" for closed years. Forward transitions (Start Settlement, Close Year, Archive Year) live on the dashboard.
-- Backward transitions use a muted/tertiary button style and trigger a confirmation dialog before executing.
-- "Start New Year" opens a label input dialog; calls `createYear` with the entered label; shows an error for duplicate year labels.
-- Hides "Start New Year" for archived years.
+- Renders two Settings cards. "Billing year" holds the "Active year" selector (calls `switchYear`) and "Review & start <next year>", which opens the Year-End Review; it is disabled once a next year exists and absent for an archived year (`specs/year-end-review.md`). Forward transitions (Start Settlement, Close Year, Archive Year) live on the dashboard.
+- "Correct a closed year" says when reopening is right (ADR 0007) and always shows "Back to Open" and "Reopen to Settling". Only a settling year enables the first and only a closed year the second; a note tied to both buttons says why in words. An open or archived year enables neither.
+- Each backward transition asks for confirmation before calling `setYearStatus`; both cards are busy while it saves, and a failure shows an error toast.
 
 ### ConfirmDialog
 

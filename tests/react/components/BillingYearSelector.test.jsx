@@ -75,8 +75,8 @@ describe('BillingYearSelector', () => {
 
     it('renders the year selector with options', () => {
         renderSelector();
-        expect(screen.getByText('Billing Controls')).toBeInTheDocument();
-        expect(screen.getByLabelText('Active Year')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 2, name: 'Billing year' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Active year')).toBeInTheDocument();
         const select = screen.getByRole('combobox');
         expect(select.value).toBe('2026');
     });
@@ -179,6 +179,18 @@ describe('BillingYearSelector', () => {
         expect(screen.getByText(/Record new charges, credits and refunds in 2027, the open year/)).toBeInTheDocument();
         fireEvent.click(button);
         expect(screen.queryByText('Year-End Review page')).toBeNull();
+    });
+
+    it('does not call the next year open when it is closed too', () => {
+        renderSelector({
+            billingYears: [
+                { id: '2027', label: '2027', status: 'open' },
+                { id: '2026', label: '2026', status: 'closed' },
+                { id: '2025', label: '2025', status: 'closed' }
+            ],
+            activeYear: { id: '2025', label: '2025', status: 'closed' }
+        });
+        expect(screen.getByText('2026 already exists.').parentElement).toHaveTextContent('2026 already exists. Record new charges, credits and refunds in the open year; a closed year is corrected forward.');
     });
 
     it('treats a rollover event on the year as a successor even without a higher label', () => {

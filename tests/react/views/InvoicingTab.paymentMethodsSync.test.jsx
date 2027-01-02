@@ -82,7 +82,7 @@ describe('InvoicingTab payment-methods "Configure" dialog → share sync', () =>
 
         await user.click(await screen.findByRole('button', { name: 'Configure' }));
         const dialog = screen.getByText('Payment Methods', { selector: '.dialog-title' }).closest('.dialog');
-        await user.click(within(dialog).getAllByRole('button', { name: 'Set as preferred' })[0]);
+        await user.click(within(dialog).getByRole('button', { name: 'Set preferred: Venmo' }));
 
         expect(mockService.updateSettings).toHaveBeenCalledWith({ paymentMethods: expect.any(Array) });
 

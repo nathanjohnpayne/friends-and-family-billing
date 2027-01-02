@@ -487,6 +487,7 @@ function EmailTemplateSection({ settings, familyMembers, bills, payments, credit
                     </p>
                     <div className="dialog-body-padded">
                         <PaymentMethodsManager
+                            embedded
                             settings={settings}
                             readOnly={readOnly}
                             onUpdate={methods => {

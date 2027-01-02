@@ -25,7 +25,6 @@ export default function SettingsView() {
 
             <BillingYearSelector />
 
-            {!loading && (<div className="settings-section-divider" />)}
             {!loading && (
                 <PaymentMethodsManager
                     settings={settings}
