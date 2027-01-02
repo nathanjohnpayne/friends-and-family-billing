@@ -113,7 +113,7 @@ export default function BillingYearSelector() {
 
             <section className="settings-card settings-card--correction" aria-labelledby="correct-year-heading">
                 <h2 className="settings-eyebrow" id="correct-year-heading">Correct a closed year</h2>
-                <p className="settings-hint">Reopening is for fixing that year’s own ledger—for example a payment recorded wrongly. Refunds, charges and credits for a closed year are handled forward, in the open year, because undisposed balances carry into it at close.</p>
+                <p className="settings-hint">Reopening is for fixing that year’s own ledger—for example a payment recorded wrongly. Refunds, charges and credits for a closed year are handled forward, in the open year, because undisposed balances carry into the next year when you start it.</p>
                 <div className="correction-actions">
                     <button type="button" className="btn btn-sm btn-secondary" disabled={busy || !canBackToOpen}
                         aria-describedby="year-correction-note"
