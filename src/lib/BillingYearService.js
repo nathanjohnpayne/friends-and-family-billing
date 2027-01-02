@@ -20,6 +20,7 @@ import { buildNewYearData, isYearLabelDuplicate, buildCarryForwardSummary, apply
 import { generateEventId, generateUniqueId, generateUniqueBillId, generateUniquePaymentId, generateUniqueAdjustmentId, generateCreditAdjustmentId, generateChargeNoticeId, localDateString, isYearReadOnly, isValidE164 } from './validation.js';
 import { isLinkedToAnyone, calculateAnnualSummary, getHouseholdFinancials } from './calculations.js';
 import { selectBillableCharges, summarizeChargePreview } from './chargeNotice.js';
+import { findRemovalBlock } from './member-removal.js';
 import { planHouseholdEdit, findHouseholdContactId, getHouseholdMemberIds, revertHouseholdFields } from './household.js';
 import { createAndPruneShareLink, rebuildMemberShareDocs } from './ShareLinkService.js';
 import { currentNotices, forgetNoticeRead } from './share-source.js';
@@ -1643,20 +1644,27 @@ export class BillingYearService {
     }
 
     /**
-     * Remove a family member and clean up references.
+     * Remove a family member from the year, its bills and their household. Refused while
+     * the member has money on record (#764); the ledger is never changed, so reversed
+     * payments and voided charges stay as history.
      * Port of removeFamilyMember() from main.js:1067.
      * @param {number} memberId
      */
     removeMember(memberId) {
         this._guardReadOnly();
         this._guardHouseholdGraph();
-        const { familyMembers, bills, payments } = this._state;
+        const { familyMembers, bills, activeYear } = this._state;
 
         // The household contact cannot leave a household without a replacement
         // (#528): choose a new contact first, then remove the member.
         const target = familyMembers.find(m => m.id === memberId);
         if (target && (target.linkedMembers || []).length > 0) {
             throw new Error('Choose a new household contact for ' + target.name + '\u2019s household before removing them.');
+        }
+        const block = target && findRemovalBlock(this._state, memberId);
+        if (block) {
+            throw new Error(target.name + ' can\u2019t be removed. On record for ' + (activeYear.label || 'this year') + ': '
+                + block.records.map(r => r.label + (r.amount && ' (' + r.amount + ')')).join(', ') + '. ' + block.nextStep);
         }
 
         // Unlink from other members
@@ -1676,14 +1684,7 @@ export class BillingYearService {
             members: b.members.filter(id => id !== memberId)
         }));
 
-        // Remove payments for this member
-        const updatedPayments = payments.filter(p => p.memberId !== memberId);
-
-        this._setState({
-            familyMembers: updatedMembers,
-            bills: updatedBills,
-            payments: updatedPayments
-        });
+        this._setState({ familyMembers: updatedMembers, bills: updatedBills });
         this.save();
     }
 

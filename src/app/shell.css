@@ -1268,7 +1268,8 @@ img, svg { display: block; max-width: 100%; }
 }
 
 /* The Service Credits that removing a bill voids (#765): member and amount, then the
-   reason on one line, cut when it is long. The dialog body scrolls a long list. */
+   reason on one line, cut when it is long. The dialog body scrolls a long list. The Remove member
+   dialogs (#764) use the same rows for bills and for money on record. */
 .voided-credits-note {
     margin-top: 12px;
 }

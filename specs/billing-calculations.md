@@ -149,7 +149,7 @@ The single shared carry-forward seam (ADR 0005) rolls a closing year's **undispo
 - `addMember` creates a member with a unique ID, trims name whitespace, rejects empty names and duplicate names, rejects invalid E.164 phone numbers, accepts valid E.164 and empty phone, and throws on read-only years.
 - `updateMember` updates fields, rejects renaming to a duplicate, rejects non-existent members, validates E.164 phone on update.
 - Linked member one-parent invariant: rejects self-linking, rejects linking a parent as a child, rejects linking a member already linked to another parent, rejects making a child into a parent, allows a parent to update their own linked list, and allows clearing linked members.
-- `removeMember` removes the member, cleans up bill membership arrays, removes associated payments, unlinks from parent, and throws on archived years.
+- `removeMember` removes the member, cleans up bill membership arrays, unlinks from parent, and throws on archived years. It refuses a member with money on record and never changes a ledger row (#764, see [Member Management](member-management.md)).
 
 #### Bills
 

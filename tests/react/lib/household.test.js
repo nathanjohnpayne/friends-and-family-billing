@@ -310,6 +310,9 @@ function richState() {
     };
 }
 
+/** What a member needs to be removable (#764). */
+const NOTHING_ON_RECORD = { payments: [], creditAdjustments: [], owedAdjustments: [] };
+
 function createService(state = richState()) {
     const svc = new BillingYearService();
     svc._user = TEST_USER;
@@ -395,13 +398,15 @@ describe('BillingYearService.saveHousehold — contact change', () => {
         const svc = createService();
         expect(() => svc.removeMember(1)).toThrow(/Choose a new household contact/);
         expect(svc.getState().familyMembers).toHaveLength(4);
-        // A household member (not the contact) can still be removed.
+        // A household member (not the contact) can still be removed, with nothing on record (#764).
+        svc._setState(NOTHING_ON_RECORD);
         svc.removeMember(2);
         expect(svc.getState().familyMembers.find(x => x.id === 1).linkedMembers).toEqual([3]);
     });
 
     it('drops the household name when removing the last other member dissolves it', () => {
         const svc = createService();
+        svc._setState(NOTHING_ON_RECORD);
         svc.removeMember(2);
         expect(svc.getState().familyMembers.find(x => x.id === 1).householdName).toBe('Lake House');
         svc.removeMember(3);

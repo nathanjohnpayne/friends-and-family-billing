@@ -256,6 +256,7 @@ describe('BillingYearService — CRUD mutations', () => {
     describe('removeMember', () => {
         it('removes member and cleans up bill membership', () => {
             const svc = createService();
+            svc.reversePayment('pay_1');
             svc.removeMember(1);
             const state = svc.getState();
             expect(state.familyMembers.find(m => m.id === 1)).toBeUndefined();
@@ -263,10 +264,16 @@ describe('BillingYearService — CRUD mutations', () => {
             expect(state.bills[0].members).not.toContain(1);
         });
 
-        it('removes payments for deleted member', () => {
+        it('never removes a payment: a live one refuses the removal, a reversed one stays as history (#764)', () => {
             const svc = createService();
+            const before = svc.getState();
+            expect(() => svc.removeMember(1)).toThrow('Alice can\u2019t be removed. On record for 2026: 1 payment ($50.00).');
+            expect(svc.getState()).toBe(before);
+            svc.reversePayment('pay_1');
+            const { payments } = svc.getState();
             svc.removeMember(1);
-            expect(svc.getState().payments).toHaveLength(0);
+            expect(svc.getState().payments).toBe(payments);
+            expect(payments).toHaveLength(2);
         });
 
         it('unlinks from parent member', () => {

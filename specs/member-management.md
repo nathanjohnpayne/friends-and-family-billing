@@ -10,6 +10,7 @@ Covers the members tab UI for adding, editing, and removing members and grouping
 
 - `tests/react/views/MembersTab.test.jsx`
 - `tests/react/views/MembersTab.households.test.jsx`
+- `tests/react/views/MembersTab.removeMember.test.jsx`
 - `tests/e2e/members-households.spec.js`
 - `tests/react/views/ManageView.test.jsx`
 - `tests/react/lib/household.test.js`
@@ -31,9 +32,19 @@ Covers the members tab UI for adding, editing, and removing members and grouping
 - Moving a member is two saves: leave the old household, then join the new one as it is at that moment. If the second fails, the dialog says the member is now an individual and how to finish; trying again repeats only the join. The join is not attempted if the billing year changed in between.
 - A household contact cannot be moved or removed until another contact is chosen. The menu says so, and choosing either action leads to Edit household.
 - While a save is pending the dialog cannot be submitted again or dismissed. If it fails, the dialog stays open with its entries and the service's message. If share links were not rebuilt, the toast adds "Share links will refresh within the hour."
-- The Remove confirmation says what is removed, whether the other member becomes an individual, and how many payments recorded for the year will be deleted; it calls `service.removeMember` on confirm.
+- Removing a member asks first in a dialog and calls `service.removeMember` on confirm, or says why the member stays. See [Removing a member](#removing-a-member-764).
 - Shows the empty state ("No members yet") when no members exist and a loading state ("Loading...") while data loads.
 - Closed and archived years show the households with no edit controls.
+
+### Removing a member (#764)
+
+- A member with money on record for the year cannot be removed. `findRemovalBlock` (`src/lib/member-removal.js`) decides; `service.removeMember` refuses by it and the dialog shows it. The household contact rule comes first: a contact is sent to choose another contact, and is told when money on record would still keep them.
+- These rows block, whatever their amount: a payment that is not reversed; a Usage Charge that is deferred, billed or carried forward; an active Service Credit; a balance carried in, including lines or credit details that name the member on a household balance stored on the contact; a recorded Refund; a credit carried to the next year; and any row whose kind or status the app does not know.
+- These rows do not block: a payment and its matching reversal, a voided charge, credit or carried balance, and a cancelled refund. A reversed payment without a matching reversal (by the money authority's rules) blocks.
+- A refused member's dialog is titled "[Name] can’t be removed", has only a Close button, and lists each kind on record with its count and total. When payments are all that blocks, it says how to reverse them on the Dashboard; for a household member who is not the contact that starts with taking them out of the household, because Payment history opens for an individual or a contact only. For any other row the app has no way to undo it on its own, so the dialog says the member stays in the year.
+- The confirmation for a member with nothing on record says they leave every bill and their household, and whether the other member becomes an individual. It lists each bill that changes: how many people will split it instead of how many now, that the others' shares go up, and which bills will be left with nobody. A member on no bills gets "so nobody’s share changes".
+- Removal changes no ledger row. Reversed payments and voided rows stay in the year document as history; every total, invoice and share page reads rows by current member, so none of them shows these.
+- The dialog reads the live state: a payment that arrives while it is open replaces the confirmation with the refusal. Any other refusal by the service shows in the dialog, which stays open.
 
 ### Household contact and household name (#528, ADR 0011)
 

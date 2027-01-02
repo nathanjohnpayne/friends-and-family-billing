@@ -9,9 +9,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useBillingData } from '../../hooks/useBillingData.js';
 import { useToast } from '../../contexts/ToastContext.jsx';
 import { isYearReadOnly } from '../../../lib/validation.js';
+import { findRemovalBlock } from '../../../lib/member-removal.js';
 import EmptyState from '../../components/EmptyState.jsx';
 import ActionMenu, { ActionMenuItem, ActionMenuSeparator } from '../../components/ActionMenu.jsx';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
+import Dialog from '../../components/Dialog.jsx';
 import Icon from '../../components/Icon.jsx';
 import { MemberAvatar, firstNameOf } from '../../components/MemberIdentity.jsx';
 import { groupHouseholds } from './householdGroups.js';
@@ -22,16 +24,18 @@ const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 const pencilId = memberId => 'edit-member-' + memberId;
 
 export default function MembersTab() {
-    const { familyMembers, payments, activeYear, loading, service } = useBillingData();
+    const { familyMembers, bills, payments, owedAdjustments, creditAdjustments, activeYear, loading, service } = useBillingData();
     const { showToast } = useToast();
     const readOnly = isYearReadOnly(activeYear);
 
     const [composerOpen, setComposerOpen] = useState(false);
-    // The open dialog: { type: 'edit' | 'create' | 'move' | 'add' | 'contact-first' | 'remove', memberId }.
+    // The open dialog: { type: 'edit' | 'create' | 'move' | 'add' | 'contact-first' | 'remove', memberId },
+    // with `error` once the service has refused a removal.
     const [dialog, setDialog] = useState(null);
 
     const headingRef = useRef(null);
     const addButtonRef = useRef(null);
+    const closeRef = useRef(null);
     // The member whose row takes focus once the dialog is gone. Dialog returns focus
     // to its opener, but a household change can move that row to another card (a new
     // element) or remove it.
@@ -49,6 +53,8 @@ export default function MembersTab() {
     const groupOf = memberId => groups.find(g => g.members.some(m => m.id === memberId));
     const dialogGroup = dialog && groupOf(dialog.memberId);
     const dialogMember = dialogGroup && dialogGroup.members.find(m => m.id === dialog.memberId);
+    // Read from the live state, so a payment that arrives while the dialog is open counts.
+    const removalBlock = dialogMember && findRemovalBlock({ familyMembers, payments, owedAdjustments, creditAdjustments, activeYear }, dialogMember.id);
 
     function closeDialog(focusMemberId = dialog.memberId) {
         focusNext.current = focusMemberId;
@@ -75,10 +81,11 @@ export default function MembersTab() {
     function executeRemove() {
         try {
             service.removeMember(dialog.memberId);
-            showToast('Member removed: ' + dialogMember.name);
         } catch (err) {
-            showToast(err.message, { kind: 'failure' });
+            setDialog({ ...dialog, error: err.message });
+            return;
         }
+        showToast('Member removed: ' + dialogMember.name);
         closeDialog();
     }
 
@@ -169,39 +176,99 @@ export default function MembersTab() {
                     <ConfirmDialog
                         open={dialog.type === 'contact-first'}
                         title="Pick another contact first"
-                        message={<><strong>{dialogMember.name}</strong> is the household contact of {dialogGroup.phrase}. Pick another contact in Edit household; then you can move or remove {firstNameOf(dialogMember)}.</>}
+                        message={<><strong>{dialogMember.name}</strong> is the household contact of {dialogGroup.phrase}. Pick another contact in Edit household; then you can {removalBlock ? 'move' : 'move or remove'} {firstNameOf(dialogMember)}.{removalBlock ? ' They can’t be removed while they have money on record.' : ''}</>}
                         confirmLabel="Edit household"
                         onConfirm={() => setDialog({ type: 'edit', memberId: dialog.memberId })}
                         onCancel={() => closeDialog()}
                     />
                     <ConfirmDialog
-                        open={dialog.type === 'remove'}
+                        open={dialog.type === 'remove' && !removalBlock}
                         title="Remove member"
-                        message={<RemoveMessage member={dialogMember} group={dialogGroup} payments={payments || []} year={activeYear?.label} />}
+                        message={<RemoveMessage member={dialogMember} group={dialogGroup} />}
                         confirmLabel="Remove"
                         destructive
                         onConfirm={executeRemove}
                         onCancel={() => closeDialog()}
-                    />
+                    >
+                        {dialog.error && <p className="composer-error voided-credits-note" role="alert">{dialog.error}</p>}
+                        <BillChanges member={dialogMember} bills={bills || []} />
+                    </ConfirmDialog>
+                    <Dialog
+                        open={dialog.type === 'remove' && !!removalBlock}
+                        title={dialogMember.name + ' can’t be removed'}
+                        className="confirmation-dialog"
+                        onClose={() => closeDialog()}
+                        initialFocusRef={closeRef}
+                        footer={<button ref={closeRef} type="button" className="btn btn-secondary" onClick={() => closeDialog()}>Close</button>}
+                    >
+                        {removalBlock && <RemovalBlock block={removalBlock} member={dialogMember} year={activeYear?.label} />}
+                    </Dialog>
                 </>
             )}
         </div>
     );
 }
 
-/** What removeMember() does, in the wireframe's words (RD-09), with this member's own count. */
-function RemoveMessage({ member, group, payments, year }) {
+/** What removeMember() does to the member and their household. */
+function RemoveMessage({ member, group }) {
     const many = group.members.length > 1;
     const other = group.members.length === 2 ? group.members.find(m => m.id !== member.id) : null;
-    const recorded = payments.filter(p => p.memberId === member.id && p.type !== 'reversal');
-    const reversed = recorded.filter(p => p.reversed).length;
-    const reversedNote = reversed === 0 ? '' : reversed === recorded.length ? ' (reversed)' : ' (' + reversed + ' reversed)';
     return (
         <>
             Remove <strong>{member.name}</strong>? They will be removed from every bill{many ? ' and from ' + group.phrase : ''}.
             {other ? ' ' + other.name + ' will then be an individual.' : ''}
-            {' '}Removing a member also deletes any payments recorded against them—{firstNameOf(member)} has {recorded.length || 'none'} for {year}{reversedNote}.
-            {' '}A member who has recorded payments should be kept (or the payments reversed first) rather than removed.
+        </>
+    );
+}
+
+/** What removing the member does to the bills they share (#764). */
+function BillChanges({ member, bills }) {
+    const rows = bills.filter(b => b.members.includes(member.id))
+        .map(b => ({ bill: b, before: b.members.length, after: b.members.filter(id => id !== member.id).length }));
+    const split = rows.filter(row => row.after > 0).length;
+    const alone = rows.length - split;
+    if (rows.length === 0) {
+        return <p className="confirmation-message voided-credits-note">{firstNameOf(member)} is on no bills, so nobody’s share changes.</p>;
+    }
+    return (
+        <>
+            {split > 0 && (
+                <p className="confirmation-message voided-credits-note">
+                    {count(split, 'shared bill')} will be split between fewer people, so the others’ shares go up.
+                </p>
+            )}
+            {alone > 0 && (
+                <p className="confirmation-message voided-credits-note">
+                    {alone === 1 ? '1 bill is' : alone + ' bills are'} {firstNameOf(member)}’s alone. Nobody will be left on {alone === 1 ? 'it' : 'them'}, so nobody will owe {alone === 1 ? 'it' : 'them'}.
+                </p>
+            )}
+            {/* Focusable, so the keyboard can scroll a long list. */}
+            <ul className="voided-credits" aria-label="Bills that change" tabIndex={0}>
+                {rows.map(({ bill, before, after }) => (
+                    <li key={bill.id}>
+                        <span className="voided-credits-member">{bill.name}</span>
+                        <span className="voided-credits-amount">{after === 0 ? 'Nobody left' : after + (after === 1 ? ' person' : ' people') + ', not ' + before}</span>
+                    </li>
+                ))}
+            </ul>
+        </>
+    );
+}
+
+/** Why the member stays: what is on record for them, and what can be done about it (#764). */
+function RemovalBlock({ block, member, year }) {
+    return (
+        <>
+            <p className="confirmation-message">{firstNameOf(member)} has money on record{year ? ' for ' + year : ''}:</p>
+            <ul className="voided-credits" aria-label="On record" tabIndex={0}>
+                {block.records.map(record => (
+                    <li key={record.label}>
+                        <span className="voided-credits-member">{record.label}</span>
+                        <span className="voided-credits-amount">{record.amount}</span>
+                    </li>
+                ))}
+            </ul>
+            <p className="confirmation-message voided-credits-note">{block.nextStep}</p>
         </>
     );
 }
