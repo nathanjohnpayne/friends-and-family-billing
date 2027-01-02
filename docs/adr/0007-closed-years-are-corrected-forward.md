@@ -14,7 +14,7 @@ balances. The closed year is left settled. (If no next year exists yet, the
 carried balance is pending and materializes when the next year is created—still
 forward, still no reopen.)
 
-Reopening (Settings → Billing Controls → Reopen to Settling) is reserved for
+Reopening (Settings → Correct a closed year → Reopen to Settling) is reserved for
 **correcting the closed year's own ledger**—e.g., reversing a payment
 mis-recorded in that year. That is editing settled history, so it is deliberately
 friction-ful and rare.

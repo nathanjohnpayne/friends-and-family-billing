@@ -145,7 +145,7 @@ Covers the settlement board component for tracking household payment status, the
 - Progress bar headline is accurate for every lifecycle phase: "Planning in progress" (Open, < 100%), "Ready to start settlement" (Open, 100% settled), "Settlement in progress" (Settling), "Settlement complete" (Settling, all paid), "Year closed" (Closed), "Archive view" (Archived).
 - Shows empty state ("Add members and bills") when no members exist.
 - Shows loading state ("Loading...") when data is loading.
-- Backward lifecycle transitions (Back to Open, Reopen to Settling) are not available on the dashboard; they remain exclusively in Settings → Billing Controls.
+- Backward lifecycle transitions (Back to Open, Reopen to Settling) are not available on the dashboard; they remain exclusively on the Settings page, in its "Correct a closed year" card.
 
 ### Payment History — reversal-after-refund warning (#331, ADR 0003)
 

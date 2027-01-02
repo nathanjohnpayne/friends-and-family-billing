@@ -26,7 +26,7 @@ The terms below follow the domain glossary in [CONTEXT.md](CONTEXT.md).
 
 - ✅ Four lifecycle states: Open → Settling → Closed → Archived
 - ✅ Lifecycle bar and forward action on the Dashboard (Start Settlement, Close Year, Archive Year); Close Year is enabled only once no Household has a balance due
-- ✅ Settings → Billing Controls: switch the active year, move a Settling year back to Open, reopen a Closed year to Settling, start a new year
+- ✅ Settings: switch the active year and start the next one (Billing year); move a Settling year back to Open or reopen a Closed year to Settling (Correct a closed year)
 - ✅ Closed and Archived years are read-only
 - ✅ Start New Year clones members, bills, the invoice template text and payment methods, and carries undisposed Credits and deferred Usage Charges forward as one opening balance per Household ([ADR 0006](docs/adr/0006-undisposed-adjustments-auto-carry.md))
 - ✅ Closed years are corrected forward: refunds, charges and Service Credits happen in the open year, and reopening is reserved for correcting the closed year's own ledger ([ADR 0007](docs/adr/0007-closed-years-are-corrected-forward.md))
@@ -240,7 +240,7 @@ firestore.rules, storage.rules, firebase.json, design-tokens.css
 | `/manage/invoicing` | Invoice template editor and test email | Signed in |
 | `/manage/reviews` | Review Requests | Signed in |
 | `/manage/refunds` | Refund Notices | Signed in |
-| `/settings` | Billing Controls and Payment Methods | Signed in |
+| `/settings` | Billing year, closed-year corrections and payment methods | Signed in |
 | `/share?token=…` | Member's Household billing summary | Public (token) |
 
 Legacy paths (`/app/*`, `/login.html`, `/share.html`, `/site/*`) 301-redirect to the current routes.

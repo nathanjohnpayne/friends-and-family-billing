@@ -562,66 +562,85 @@ img, svg { display: block; max-width: 100%; }
     .yer-prompt .btn { width: 100%; }
 }
 
-/* Billing year selector */
-.year-selector {
+/* Settings cards (#536, RD-11, RD-12; wireframe #fx-settings-*): Paper cards
+   under eyebrow headings. The correction card is dashed, set apart from the
+   routine controls. */
+.settings-card {
     background: var(--color-surface);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-card, 12px);
-    padding: var(--space-4, 24px);
-    margin-bottom: var(--space-4, 24px);
-}
-
-.year-selector-head {
+    padding: var(--space-3, 16px) var(--space-4, 24px);
     margin-bottom: var(--space-3, 16px);
 }
 
-.year-selector-kicker {
+.settings-card--correction {
+    border-style: dashed;
+}
+
+.settings-eyebrow {
+    margin: 0 0 var(--space-2, 8px);
     font-size: 0.75rem;
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--color-text-muted);
-}
-
-.year-selector-note {
-    font-size: 0.875rem;
+    letter-spacing: 0.06em;
     color: var(--color-text-secondary);
-    margin-top: 2px;
 }
 
-.year-select-wrap {
+.settings-hint {
+    margin: var(--space-2, 8px) 0 0;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    color: var(--color-text-secondary);
+}
+
+.settings-eyebrow + .settings-hint {
+    margin-top: 0;
+}
+
+.billing-year-row {
     display: flex;
-    align-items: center;
-    gap: var(--space-2, 8px);
-    margin-bottom: var(--space-3, 16px);
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-2, 8px) var(--space-3, 16px);
 }
 
-.year-select-wrap label {
+.billing-year-field {
+    flex: 1 1 260px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1, 4px);
+}
+
+.billing-year-field label {
     font-size: 0.8rem;
     font-weight: 500;
     color: var(--color-text-secondary);
-    white-space: nowrap;
 }
 
-.year-select-wrap select {
-    flex: 1;
+.billing-year-field select {
+    width: 100%;
+    min-height: 34px;
     padding: var(--space-1, 4px) var(--space-2, 8px);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-icon);
     border-radius: var(--radius-input, 8px);
+    font: inherit;
     font-size: 0.875rem;
+    color: var(--color-text);
     background: var(--color-surface);
 }
 
-.year-actions {
+.correction-actions {
     display: flex;
-    gap: var(--space-2, 8px);
     flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    margin-top: var(--space-3, 16px);
 }
 
-.settings-section-divider {
-    height: 1px;
-    background: var(--color-border-light);
-    margin: var(--space-4, 24px) 0;
+.correction-actions .correction-note {
+    flex: 1 1 240px;
+    margin: 0;
 }
 
 /* ── Inline alerts ─────────────────────────────────────── */
@@ -896,13 +915,12 @@ img, svg { display: block; max-width: 100%; }
    on the Linen canvas is Paper, never Linen or transparent, or it reads as a
    hole in the page (#575). */
 .dashboard-hero,
-.year-selector,
+.settings-card,
 .composer-card,
 .member-card,
 .bill-card,
 .settlement-card,
 .template-card,
-.payment-method-item,
 .payment-history-item,
 .dispute-card,
 .refund-notice-card,
@@ -3032,11 +3050,6 @@ img, svg { display: block; max-width: 100%; }
     gap: var(--space-3, 12px);
 }
 
-/* Section heading in the display face (F07), a step under the page title. */
-.payment-methods-title {
-    font-size: 1.25rem;
-}
-
 .invoicing-hint {
     font-size: 0.85rem;
     color: var(--color-text-secondary);
@@ -3567,28 +3580,31 @@ img, svg { display: block; max-width: 100%; }
     color: var(--color-text-primary);
 }
 
-/* Payment Methods */
+/* Payment Methods: one hairline-separated row per method, with the state in
+   words. The preferred, visibility and menu columns have fixed widths so they
+   line up from row to row. */
 .payment-methods-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2, 8px);
+    list-style: none;
+    margin: var(--space-2, 8px) 0 0;
+    padding: 0;
 }
 
 .payment-method-item {
     display: flex;
     align-items: center;
     gap: var(--space-3, 12px);
-    padding: var(--space-3, 12px);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-card, 12px);
+    padding: 12px 0;
+    border-bottom: 1px solid var(--color-border-light);
 }
 
-/* A hidden method dims its identity (icon, label, detail) but never its
-   controls: the switch must stay at full strength to be turned back on. */
-.payment-method-item.payment-method-disabled .payment-method-icon,
-.payment-method-item.payment-method-disabled .payment-method-info {
+/* A hidden method steps back (icon faded, name in Graphite, never below
+   4.5:1); its controls stay at full strength so it can be turned back on. */
+.payment-method-disabled .payment-method-icon {
     opacity: 0.5;
+}
+
+.payment-method-disabled .payment-method-name strong {
+    color: var(--color-text-secondary);
 }
 
 .payment-method-icon {
@@ -3606,41 +3622,97 @@ img, svg { display: block; max-width: 100%; }
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: var(--space-1, 4px);
+    gap: 2px;
     min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.payment-method-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.9rem;
+}
+
+.pm-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-pill, 9999px);
+    font-size: 0.7rem;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--color-text-secondary);
+}
+
+.pm-chip svg {
+    width: 11px;
+    height: 11px;
+}
+
+.pm-chip--preferred {
+    border-color: transparent;
+    background: var(--color-primary-light);
+    color: var(--color-primary);
 }
 
 .payment-method-detail {
     font-size: 0.82rem;
     color: var(--color-text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .payment-method-controls {
     display: flex;
     align-items: center;
-    gap: var(--space-2, 8px);
+    gap: var(--space-3, 12px);
     flex-shrink: 0;
 }
 
-.payment-method-preferred-btn {
+.payment-method-prefer {
+    display: flex;
+    justify-content: flex-end;
+    width: 96px;
+}
+
+.pm-prefer-btn {
+    padding: 4px 0;
+    border: 0;
     background: none;
-    border: none;
-    cursor: pointer;
-    font-size: 1.1rem;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 500;
     color: var(--color-text-secondary);
-    padding: 0;
-    line-height: 1;
+    cursor: pointer;
 }
 
-.payment-method-preferred-btn.active {
-    color: var(--color-warning);
+.pm-prefer-btn:hover {
+    color: var(--color-text);
+    text-decoration: underline;
 }
 
-.payment-method-preferred-btn:disabled {
-    cursor: default;
+.pm-prefer-btn:focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+}
+
+.payment-method-controls .payment-method-toggle {
+    justify-content: flex-end;
+    width: 96px;
+}
+
+.payment-method-menu {
+    flex-shrink: 0;
+}
+
+.payment-method-state {
+    flex-shrink: 0;
+    width: 56px;
+    text-align: right;
+    font-size: 0.82rem;
+    color: var(--color-text-secondary);
 }
 
 .payment-method-toggle {
@@ -3705,8 +3777,15 @@ img, svg { display: block; max-width: 100%; }
 
 .payment-method-add {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2, 8px);
     align-items: center;
+    margin-top: var(--space-3, 12px);
+}
+
+.payment-method-also {
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
 }
 
 .payment-method-add .composer-input {
@@ -4068,36 +4147,47 @@ img, svg { display: block; max-width: 100%; }
     padding: var(--space-3, 12px) 0;
 }
 
-.pm-qr-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 4px;
-}
-
-.pm-qr-icon {
-    width: 16px;
-    height: 16px;
-    display: block;
-    opacity: 0.45;
-}
-
-/* QR Code Preview */
+/* QR code in the edit dialog: preview with its actions beside it */
 .pm-qr-preview {
     display: flex;
-    flex-direction: column;
-    gap: var(--space-2, 8px);
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-3, 12px);
 }
 
 .pm-qr-image {
-    max-width: 150px;
-    max-height: 150px;
+    width: 120px;
+    height: 120px;
+    object-fit: contain;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-sm, 6px);
 }
 
+.pm-qr-side {
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+.pm-qr-side .settings-hint {
+    margin-top: var(--space-2, 8px);
+}
+
 .pm-qr-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2, 8px);
+}
+
+.pm-qr-actions .pm-qr-remove {
+    color: var(--color-danger);
+}
+
+.pm-qr-input {
+    display: none;
+}
+
+.pm-dialog-fields .composer-error {
+    margin: 0;
 }
 
 /* ── Share Page ─────────────────────────────────────────── */
@@ -5458,4 +5548,75 @@ img, svg { display: block; max-width: 100%; }
 .share-carried-total { border-top: 1px solid var(--color-border); margin-top: var(--space-2); }
 @media (max-width: 600px) {
     .share-carried-line:not(.share-carried-total) { flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+}
+
+/* Settings on a phone (#536): each row's controls wrap under its detail line, and every control is
+   a 44 px target (wireframe #fx-settings-populated-ph). */
+@media (max-width: 600px) {
+    .settings-card {
+        padding: var(--space-3, 16px);
+    }
+
+    .billing-year-field,
+    .billing-year-row .btn {
+        flex: 1 1 100%;
+    }
+
+    .billing-year-field select,
+    .billing-year-row .btn,
+    .correction-actions .btn,
+    .payment-method-add .btn,
+    .payment-method-add .composer-input,
+    .payment-method-toggle,
+    .pm-prefer-btn,
+    .pm-qr-actions .btn,
+    .dialog .pm-dialog-fields input:not([type="file"]) {
+        min-height: 44px;
+    }
+
+    .correction-actions .correction-note {
+        flex-basis: 100%;
+    }
+
+    .payment-method-item {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        column-gap: var(--space-3, 12px);
+        row-gap: 0;
+    }
+
+    .payment-method-controls {
+        grid-row: 2;
+        grid-column: 2 / -1;
+        justify-content: space-between;
+    }
+
+    .payment-method-prefer,
+    .payment-method-controls .payment-method-toggle {
+        width: auto;
+    }
+
+    .payment-method-menu {
+        grid-row: 1;
+        grid-column: 3;
+    }
+
+    .payment-method-menu .action-menu-trigger {
+        width: 44px;
+        height: 44px;
+    }
+
+    .payment-method-state {
+        grid-row: 1;
+        grid-column: 3;
+    }
+
+    .payment-method-add .composer-input {
+        flex: 1 1 100%;
+        max-width: none;
+    }
+
+    .payment-method-add .btn {
+        flex: 1 1 100%;
+    }
 }

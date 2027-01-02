@@ -75,8 +75,8 @@ describe('BillingYearSelector', () => {
 
     it('renders the year selector with options', () => {
         renderSelector();
-        expect(screen.getByText('Billing Controls')).toBeInTheDocument();
-        expect(screen.getByLabelText('Active Year')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 2, name: 'Billing year' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Active year')).toBeInTheDocument();
         const select = screen.getByRole('combobox');
         expect(select.value).toBe('2026');
     });
