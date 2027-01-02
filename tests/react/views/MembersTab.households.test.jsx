@@ -530,22 +530,29 @@ describe('removing a member', () => {
         return screen.getByRole('dialog', { name: 'Remove member' });
     };
 
-    it('says what happens, including to the payments, and does it', async () => {
-        renderTab({ payments: [pay('a', MAJA), pay('b', MAJA, { reversed: true }), pay('c', MAJA, { type: 'reversal', amount: -20 }), pay('d', ERIK)] });
+    it('says what happens, and does it without touching a payment', async () => {
+        const payments = [pay('b', MAJA, { reversed: true }), pay('c', MAJA, { type: 'reversal', amount: -20, reversesPaymentId: 'b' }), pay('d', ERIK)];
+        renderTab({ payments });
         const dialog = await openRemove('Maja Lindqvist');
         expect(dialog).toHaveTextContent('Remove Maja Lindqvist? They will be removed from every bill and from the Lake House household. '
-            + 'Erik Lindqvist will then be an individual. Removing a member also deletes any payments recorded against them—Maja has 2 for 2026 (1 reversed). '
-            + 'A member who has recorded payments should be kept (or the payments reversed first) rather than removed.');
+            + 'Erik Lindqvist will then be an individual.Maja is on no bills, so nobody’s share changes.');
         await user.click(button('Remove'));
-        expect(service.getState().payments.map(p => p.id)).toEqual(['d']);
+        expect(service.getState().payments).toEqual(payments);
         expect(screen.queryByText('Maja Lindqvist')).toBeNull();
         expect(within(card('Erik Lindqvist')).getByText('Individual · settles alone')).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Members' })).toHaveFocus();
     });
 
-    it('says none when the member has no payments', async () => {
+    it('offers no removal while a payment is on record (#764)', async () => {
+        renderTab({ payments: [pay('a', MAJA)] });
+        await choose(user, 'Maja Lindqvist', 'Remove member…');
+        expect(screen.getByRole('dialog', { name: 'Maja Lindqvist can’t be removed' })).toHaveTextContent('1 payment$20.00');
+        expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    });
+
+    it('says nothing about payments when the member has none', async () => {
         renderTab();
-        expect(await openRemove('Sam Whitfield')).toHaveTextContent('They will be removed from every bill. Removing a member also deletes any payments recorded against them—Sam has none for 2026.');
+        expect(await openRemove('Sam Whitfield')).toHaveTextContent('They will be removed from every bill.Sam is on no bills, so nobody’s share changes.');
     });
 
     it('stops a contact before the confirmation', async () => {

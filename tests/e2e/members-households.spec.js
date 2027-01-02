@@ -88,3 +88,29 @@ test('on a phone the page does not scroll sideways and the last menu clears the 
     expect(menu.x + menu.width).toBeLessThanOrEqual(390);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('a member with a payment stays, and one without is removed after naming the bills', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await seedPage(page, { state: { ...state,
+        bills: [{ id: 101, name: 'Internet', amount: 100, billingFrequency: 'monthly', members: [5, 6] }],
+        payments: [{ id: 'p1', memberId: 6, amount: 20, method: 'cash', note: '', receivedAt: '2026-02-01T00:00:00.000Z' }] } });
+    await page.goto('/manage/members');
+
+    await button(page, 'Actions for Sam Whitfield').click();
+    await page.getByRole('menuitem', { name: 'Remove member…' }).click();
+    const refusal = page.getByRole('dialog', { name: 'Sam Whitfield can’t be removed' });
+    await expect(refusal).toContainText('1 payment$20.00');
+    await expect(refusal.getByRole('button')).toHaveText(['Close']);
+    await expect(button(page, 'Close')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(button(page, 'Actions for Sam Whitfield')).toBeFocused();
+
+    await button(page, 'Actions for Maja Lindqvist').click();
+    await page.getByRole('menuitem', { name: 'Remove member…' }).click();
+    const confirmation = page.getByRole('dialog', { name: 'Remove member' });
+    await expect(confirmation.getByRole('listitem')).toHaveText(['Internet1 person, not 2']);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await button(page, 'Remove').click();
+    await expect(page.getByText('Maja Lindqvist', { exact: true })).toHaveCount(0);
+    await expect(card(page, 'Erik Lindqvist')).toContainText('Individual · settles alone');
+});

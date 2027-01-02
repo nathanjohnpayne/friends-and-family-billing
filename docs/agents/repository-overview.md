@@ -402,7 +402,7 @@ Central service owning all billing state. React subscribes via `useSyncExternalS
 **CRUD Methods** (all guarded by `_guardReadOnly()`, all emit billing events):
 - `addMember(name, email, phone)` — Creates member with unique ID. E.164 phone validation.
 - `updateMember(memberId, fields)` — Inline field updates. Enforces one-parent household invariant for `linkedMembers`.
-- `removeMember(memberId)` — Deletes member, cleans up bill references.
+- `removeMember(memberId)` — Deletes member, cleans up bill references. Refuses a member with money on record (#764).
 - `addBill(name, amount, frequency, website)` — Creates bill. Validates http(s) website URLs.
 - `updateBill(billId, fields)` — Updates bill fields. Validates amount (positive) and website.
 - `removeBill(billId)` — Deletes bill with event snapshot.
