@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PUBLIC_MONEY, admitPublicShare, hasMoneyProtocol } from '@/lib/public-money-protocol.js';
+import { PUBLIC_MONEY, admitPublicShare } from '@/lib/public-money-protocol.js';
 import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload } from '../helpers/publicMoneyPayloads.js';
 
 const MONEY_KEYS = ['summary', 'linkedMembers', 'paymentSummary', 'serviceCredits', 'carriedItems', 'pendingCharges', 'paymentHistory', 'paymentMethods', 'paymentLinks'];
@@ -8,22 +8,15 @@ const edited = (edit, payload = availablePayload()) => { edit(payload); return p
 const expectNoMoney = data => MONEY_KEYS.forEach(key => expect(data).not.toHaveProperty(key));
 
 describe('public money protocol (#672)', () => {
-    it('returns an unmarked payload untouched, even one the protocol would reject', () => {
-        const odd = { memberName: 'A', paymentSummary: { totalPaid: '12' }, refundNotices: [{ id: 'x' }] };
-        for (const payload of [unmarkedPayload(), odd, {}, null]) {
-            const admitted = admitPublicShare(payload);
-            expect(admitted.state).toBe(PUBLIC_MONEY.LEGACY);
-            expect(admitted.data).toBe(payload);
+    it('never admits a payload without the markers, and keeps no amount from it', () => {
+        for (const payload of [unmarkedPayload(), { memberName: 'A', paymentSummary: { totalPaid: '12' } }, {}, null, undefined, 'text', []]) {
+            const { state, data } = admitPublicShare(payload);
+            expect(state).toBe(PUBLIC_MONEY.LOAD_FAILURE);
+            expectNoMoney(data);
         }
     });
 
-    it('treats either marker as the protocol, whatever its value', () => {
-        expect(hasMoneyProtocol(unmarkedPayload())).toBe(false);
-        expect(hasMoneyProtocol({ moneyProjectionVersion: undefined })).toBe(true);
-        expect(hasMoneyProtocol({ financialState: null })).toBe(true);
-    });
-
-    it('admits what the client writer builds today once it is marked', () => {
+    it('admits a payload with every section', () => {
         const payload = availablePayload();
         expect(Object.keys(payload)).toEqual(expect.arrayContaining(['summary', 'carriedItems', 'pendingCharges', 'paymentHistory', 'paymentMethods']));
         expect(admitPublicShare(payload)).toEqual({ state: PUBLIC_MONEY.AVAILABLE, data: payload });
@@ -106,20 +99,16 @@ describe('public money protocol (#672)', () => {
         expect(admitPublicShare(payload).data.disputes[0]).not.toHaveProperty('billName');
     });
 
-    it('accepts no unmarked payload once the protocol is expected, and keeps earlier history when a read fails', () => {
-        const unmarked = admitPublicShare(unmarkedPayload(), { requireProtocol: true });
-        expect(unmarked.state).toBe(PUBLIC_MONEY.LOAD_FAILURE);
-        expectNoMoney(unmarked.data);
-
+    it('keeps earlier history, and no earlier amount, when a read fails', () => {
         const previous = availablePayload();
-        const failed = admitPublicShare(null, { requireProtocol: true, previous });
+        const failed = admitPublicShare(null, previous);
         expect(failed.state).toBe(PUBLIC_MONEY.LOAD_FAILURE);
         expectNoMoney(failed.data);
         expect(failed.data).toMatchObject({ memberName: previous.memberName, refundNotices: previous.refundNotices, disputes: previous.disputes });
     });
 
     it('does not carry earlier history into a compatible response that omits it', () => {
-        const { data } = admitPublicShare(without(unavailablePayload(), 'refundNotices'), { requireProtocol: true, previous: availablePayload() });
+        const { data } = admitPublicShare(without(unavailablePayload(), 'refundNotices'), availablePayload());
         expect(data).not.toHaveProperty('refundNotices');
     });
 });

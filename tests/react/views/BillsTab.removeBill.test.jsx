@@ -45,7 +45,7 @@ import { BillingYearService } from '@/lib/BillingYearService.js';
 import { calculateSettlementMetrics, getHouseholdFinancials, isLinkedToAnyone } from '@/lib/calculations.js';
 import { applyCarryForwardToPriorYear, buildCarryForwardSummary } from '@/lib/billing-year.js';
 import { buildInvoiceBody, getInvoiceSummaryContext } from '@/lib/invoice.js';
-import { buildPublicShareData } from '@/lib/share.js';
+import { buildPublicMoneyPayload } from '@/lib/household-money.js';
 import { AuthProvider } from '@/app/contexts/AuthContext.jsx';
 import { ToastProvider } from '@/app/contexts/ToastContext.jsx';
 import BillsTab from '@/app/views/Manage/BillsTab.jsx';
@@ -234,7 +234,7 @@ describe('every total after the removal', () => {
         const { familyMembers, bills, payments, owedAdjustments, creditAdjustments } = year;
         const linked = contact.linkedMembers;
         const invoice = getInvoiceSummaryContext(familyMembers, bills, payments, contact.id, active, year.settings, owedAdjustments, creditAdjustments);
-        const share = buildPublicShareData(familyMembers, bills, payments, contact.id, ['summary:read'], 'user-1', active, year.settings, owedAdjustments, creditAdjustments);
+        const share = buildPublicMoneyPayload(year, { memberId: contact.id, ownerId: 'user-1', year: active, scopes: ['summary:read'], refundNotices: [], paymentMethods: [] });
         const serverCredits = [contact.id, ...linked].reduce((sum, id) => sum + getServiceCreditTotalForMember(owedAdjustments, id), 0);
         return {
             invoiceText: buildInvoiceBody(invoice, 'full', '', 'email').value,

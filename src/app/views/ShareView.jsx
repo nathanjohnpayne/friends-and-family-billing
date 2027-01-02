@@ -1,15 +1,15 @@
 /**
  * ShareView — public billing summary page (no auth required).
  * Port of share.html inline JS (~700 lines) to React.
- * Reads share token from URL, resolves via publicShares or Cloud Function,
- * renders member summary, bill tables, payment progress, payment methods.
+ * Reads the share token from the URL and asks the server for the page on every visit
+ * (/resolveShareToken, #676): it never reads the cached publicShares document and never
+ * counts a visit itself. Renders member summary, bill tables, payment progress and
+ * payment methods.
  */
 import { useState, useEffect, useId, useRef } from 'react';
-import { doc, getDoc, updateDoc, increment } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase.js';
-import { hashToken } from '../../lib/validation.js';
-import { isShareTokenStale } from '../../lib/share.js';
-import { PUBLIC_MONEY, admitPublicShare, hasMoneyProtocol } from '../../lib/public-money-protocol.js';
+import { PUBLIC_MONEY, admitPublicShare } from '../../lib/public-money-protocol.js';
 import { getPaymentMethodIcon, getPaymentMethodLabel, getInitials } from '../../lib/formatting.js';
 import { exactNumber, multiplyExact, divideExact, sumExact, rational, quantizeDollarsToCents } from '../../lib/money.js';
 import CompanyLogo from '../components/CompanyLogo.jsx';
@@ -21,7 +21,8 @@ const LINK_REFUSED = [400, 403, 404];
 const STATUS_LABELS = { open: 'Open', in_review: 'In Review', resolved: 'Resolved', rejected: 'Rejected' };
 
 function formatCurrency(amount) {
-    return '$' + Number(amount || 0).toFixed(2);
+    const value = Number(amount || 0);
+    return (value < 0 ? '−$' : '$') + Math.abs(value).toFixed(2);
 }
 
 /**
@@ -84,9 +85,10 @@ function LeadAlertIcon() {
  */
 function ShareLeadCallout({ ps, year, carriedItems, billsSubtotal, serviceCreditTotal, notApplied, carriedToggle }) {
     // States the same terms as the reconciliation rows, in the same order, so the
-    // sentence adds up to the Household Total: bills, Service Credits, carried,
-    // the forfeited Service Credit excess that was not applied this year, and
-    // the carried credit this year's bills did not use (it stays the household's money).
+    // sentence adds up to the total owed: bills, Service Credits, carried,
+    // the forfeited Service Credit excess that was not applied this year,
+    // the carried credit this year's bills did not use (it stays the household's money),
+    // and the billed Usage Charges, which are owed beside the annual bills.
     const carryCopy = carriedItems && (
         <>{formatCurrency(billsSubtotal)} of bills
             {serviceCreditTotal > 0 && <> less {formatCurrency(serviceCreditTotal)} of service credits</>}
@@ -94,7 +96,8 @@ function ShareLeadCallout({ ps, year, carriedItems, billsSubtotal, serviceCredit
             <CarriedToggle {...carriedToggle}>{formatCurrency(Math.abs(carriedItems.total))} carried from {carriedItems.fromYear || 'previous year'}</CarriedToggle>
             {notApplied > 0 && <> plus {formatCurrency(notApplied)} not applied this year</>}
             {carriedItems.unusedCredit > 0 && <> plus {formatCurrency(carriedItems.unusedCredit)} of unused credit</>}
-            {' · '}{ps.totalPaid > 0 ? formatCurrency(ps.totalPaid) + ' paid' : 'nothing paid yet'}</>
+            {ps.usageChargesBilled > 0 && <> plus {formatCurrency(ps.usageChargesBilled)} of usage charges billed</>}
+            {' · '}{ps.paymentsReceived > 0 ? formatCurrency(ps.totalPaid) + ' paid' : 'nothing paid yet'}</>
     );
     const { isOwed, isSettled } = derivePaymentState(ps);
     if (isSettled) {
@@ -114,7 +117,7 @@ function ShareLeadCallout({ ps, year, carriedItems, billsSubtotal, serviceCredit
                 <span className="share-lead-icon"><LeadAlertIcon /></span>
                 <div className="share-lead-text">
                     <div className="share-lead-title type-display">{formatCurrency(ps.balanceRemaining)} due for {year}</div>
-                    <div className="share-lead-sub">{carryCopy || <>{formatCurrency(ps.totalPaid)} of {formatCurrency(ps.combinedAnnualTotal)} paid</>}</div>
+                    <div className="share-lead-sub">{carryCopy || <>{formatCurrency(ps.totalPaid)} of {formatCurrency(ps.totalOwed)} paid</>}</div>
                 </div>
             </div>
         );
@@ -166,7 +169,7 @@ function BillsCards({ bills, canDispute, onRequestReview }) {
     );
 }
 
-/** Stands in for every money section while a versioned response withholds them (ADR 0010). */
+/** Stands in for every money section while the server withholds them or cannot be read (ADR 0010). */
 function MoneyUnavailable({ loadFailed, retrying, onRetry }) {
     return (
         <section className="share-section share-unavailable" aria-label="Billing amounts">
@@ -187,16 +190,15 @@ export default function ShareView() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [data, setData] = useState(null);
-    const [moneyState, setMoneyState] = useState(PUBLIC_MONEY.LEGACY);
+    const [moneyState, setMoneyState] = useState(null);
     const [rereading, setRereading] = useState(false);
-    // What outlives a single read: the newest read's number, so a late response is dropped;
-    // whether this view has seen the money protocol, after which an unmarked response can no
-    // longer show money; and the data on screen, whose history outlives a failed reread.
-    const view = useRef({ generation: 0, versioned: false, data: null });
+    // What outlives a single read: the newest read's number, so a late response is dropped,
+    // and the data on screen, whose history outlives a failed reread.
+    const view = useRef({ generation: 0, data: null });
     const [timedOut, setTimedOut] = useState(false);
     const [canRequestLink, setCanRequestLink] = useState(false);
     const [linkRequested, setLinkRequested] = useState(false);
-    const [shareCtx, setShareCtx] = useState({ token: null, tokenHash: null, ownerId: null, billingYearId: null, memberId: null, memberName: '', canDispute: false, canDisputeRead: false });
+    const [shareCtx, setShareCtx] = useState({ token: null, ownerId: null, billingYearId: null, memberId: null, memberName: '', canDispute: false, canDisputeRead: false });
 
     useEffect(() => {
         loadShareData();
@@ -205,9 +207,9 @@ export default function ShareView() {
     }, []);
 
     /**
-     * Load the page, or read the source again (`reread`) for Try again and after a Refund
-     * Notice response. Only a versioned view rereads. A reread skips the cache. When a
-     * versioned view cannot read, it shows no money and can try again.
+     * Load the page from the server, or read the source again (`reread`) for Try again and
+     * after a Refund Notice response; a reread never accepts the server's reusable copy.
+     * Only a refused link is final. Any other failure shows no money and can try again.
      */
     async function loadShareData(reread = false) {
         const params = new URLSearchParams(window.location.search);
@@ -220,147 +222,43 @@ export default function ShareView() {
 
         const generation = ++view.current.generation;
         const isLatest = () => generation === view.current.generation;
-        // Today's traffic keeps its error page; a view that expects the protocol can try again.
-        const canRetry = () => reread || view.current.versioned;
-        const failedRead = err => {
-            if (!canRetry()) throw err;
-            console.error('Share page read error:', err);
-            return null;
-        };
         if (reread) setRereading(true);
+        let shareData = null;
         try {
-            const tokenHash = await hashToken(token);
-            let shareData = null;
-
-            // Try publicShares first (eager cache), validating expiry from
-            // the cached doc itself. publicShares carries expiresAt and revoked
-            // fields mirrored from shareTokens, so we can check without reading
-            // the owner-only shareTokens collection (which would fail for
-            // unauthenticated visitors).
-            // The rules deny this read unless shareTokens says the link is live
-            // (#492). Treat a denial as a cache miss: the CF then resolves the
-            // link or returns the expired/revoked/invalid message.
-            let publicDoc = null;
-            try {
-                if (!reread) publicDoc = await getDoc(doc(db, 'publicShares', tokenHash));
-            } catch (err) {
-                if (err.code !== 'permission-denied') throw err;
-            }
-            // A cached copy cannot prove that its versioned money is current (#671), so it
-            // counts as a cache miss. It only tells this view to expect the protocol.
-            if (publicDoc && publicDoc.exists() && hasMoneyProtocol(publicDoc.data())) {
-                view.current.versioned = true;
-                publicDoc = null;
-            }
-            let cacheValid = false;
-            if (publicDoc && publicDoc.exists()) {
-                const cachedData = publicDoc.data();
-                // Legacy publicShares docs created before the validity-field
-                // migration won't have 'revoked' at all. Treat missing validity
-                // fields as untrusted — fall through to the CF which checks
-                // shareTokens via Admin SDK and self-heals the doc with the
-                // mirrored fields for next time.
-                const hasValidityFields = 'revoked' in cachedData;
-                if (!hasValidityFields) {
-                    cacheValid = false;
-                } else if (isShareTokenStale(cachedData, new Date())) {
-                    cacheValid = false;
-                } else {
-                    cacheValid = true;
-                }
-            }
-
-            // Refund Notices (#319) carry mutable confirmation state and are NOT
-            // stored in the publicShares cache (buildPublicShareData omits them, and
-            // an issued refund's confirm link is minted before its notice doc even
-            // exists). A refunds:read link must therefore always resolve live via the
-            // Cloud Function, or a freshly emailed confirm link would hit the cache
-            // and render no "Your Refunds" section. Only dedicated refund-confirm
-            // links carry refunds:read, so this does not affect normal share links.
-            if (cacheValid && (publicDoc.data().scopes || []).includes('refunds:read')) {
-                cacheValid = false;
-            }
-
-            // Pre-itemization caches cannot reveal whether a carry is absent or
-            // hidden by the owed floor. Resolve through the deployed projection
-            // before rendering; a fresh timestamp alone cannot establish parity.
-            // Uncarried summaries intentionally resolve once per visit until a
-            // future shared schema version can distinguish those old cache shapes.
-            if (cacheValid && (publicDoc.data().scopes || []).includes('summary:read') && !publicDoc.data().carriedItems) {
-                cacheValid = false;
-            }
-
-            // A carried cache written before #688 has no unusedCredit, and its
-            // remainingCredit ignores an unpaid billed Usage Charge, so it can state
-            // more refundable credit than the household has. Resolve it through the
-            // deployed projection instead of rendering it; the resolver rewrites it.
-            if (cacheValid && publicDoc.data().carriedItems && publicDoc.data().carriedItems.unusedCredit === undefined) {
-                cacheValid = false;
-            }
-
-            if (cacheValid) {
-                shareData = publicDoc.data();
-                // Bump access count
-                updateDoc(doc(db, 'publicShares', tokenHash), {
-                    accessCount: increment(1),
-                    lastAccessedAt: new Date().toISOString()
-                }).catch(() => {});
-
-                // If cache is stale (>1 hour), refresh in background via Cloud Function
-                // so next visit gets fresh data (e.g., preferred payment method changes).
-                // Pass refreshOnly: true to avoid double-counting the access — the visit
-                // was already counted by the publicShares increment above.
-                const CACHE_MAX_AGE_MS = 60 * 60 * 1000;
-                const updatedAt = shareData.updatedAt && shareData.updatedAt.toDate ? shareData.updatedAt.toDate() : null;
-                if (!updatedAt || (Date.now() - updatedAt.getTime() > CACHE_MAX_AGE_MS)) {
-                    fetch('/resolveShareToken', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ token, refreshOnly: true })
-                    }).catch(() => {});
-                }
-            } else {
-                // Fall back to Cloud Function
-                const resp = await fetch('/resolveShareToken', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ token })
-                }).catch(failedRead);
-                // For a view that can retry, only a refused link is final.
-                if (resp && !resp.ok && (!canRetry() || LINK_REFUSED.includes(resp.status))) {
-                    const errData = await resp.json().catch(() => ({}));
-                    if (!isLatest()) return;
-                    setError(errData.error || 'This link is invalid or has been removed.');
-                    if (errData.canRequestLink) setCanRequestLink(true);
-                    setLoading(false);
-                    return;
-                }
-                shareData = resp && resp.ok ? await resp.json().catch(failedRead) : null;
-            }
-
-            if (!isLatest()) return;
-            const admitted = admitPublicShare(shareData, { requireProtocol: view.current.versioned, previous: view.current.data });
-            shareData = admitted.data;
-            const scopes = shareData.scopes || [];
-            setShareCtx({
-                token,
-                tokenHash,
-                ownerId: shareData.ownerId || null,
-                billingYearId: shareData.billingYearId || null,
-                memberId: shareData.memberId || (shareData.summary && shareData.summary.memberId) || null,
-                memberName: shareData.memberName || '',
-                canDispute: scopes.includes('disputes:create'),
-                canDisputeRead: scopes.includes('disputes:read')
+            const resp = await fetch('/resolveShareToken', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(reread ? { token, fresh: true } : { token })
             });
-            if (admitted.state !== PUBLIC_MONEY.LEGACY) view.current.versioned = true;
-            view.current.data = shareData;
-            setMoneyState(admitted.state);
-            setData(shareData);
+            if (LINK_REFUSED.includes(resp.status)) {
+                const errData = await resp.json().catch(() => ({}));
+                if (!isLatest()) return;
+                setError(errData.error || 'This link is invalid or has been removed.');
+                if (errData.canRequestLink) setCanRequestLink(true);
+                setLoading(false);
+                return;
+            }
+            if (resp.ok) shareData = await resp.json();
         } catch (err) {
-            if (!isLatest()) return;
-            console.error('Share page error:', err);
-            setError('Could not connect to the server. Please try again later.');
+            console.error('Share page read error:', err);
         }
+
+        if (!isLatest()) return;
+        const admitted = admitPublicShare(shareData, view.current.data);
+        const shown = admitted.data;
+        const scopes = shown.scopes || [];
+        setShareCtx({
+            token,
+            ownerId: shown.ownerId || null,
+            billingYearId: shown.billingYearId || null,
+            memberId: shown.memberId || null,
+            memberName: shown.memberName || '',
+            canDispute: scopes.includes('disputes:create'),
+            canDisputeRead: scopes.includes('disputes:read')
+        });
+        view.current.data = shown;
+        setMoneyState(admitted.state);
+        setData(shown);
         setRereading(false);
         setLoading(false);
     }
@@ -433,8 +331,7 @@ export default function ShareView() {
     const billsSubtotal = householdBillsSubtotal([data.summary, ...(data.linkedMembers || [])].filter(Boolean));
     const serviceCreditTotal = data.serviceCredits?.items?.length ? (data.serviceCredits.total || 0) : 0;
 
-    const versioned = moneyState !== PUBLIC_MONEY.LEGACY;
-    const moneyWithheld = moneyState === PUBLIC_MONEY.UNAVAILABLE || moneyState === PUBLIC_MONEY.LOAD_FAILURE;
+    const moneyWithheld = moneyState !== PUBLIC_MONEY.AVAILABLE;
 
     // While money is withheld, `data` holds only identity and history (admitPublicShare),
     // so every money and payment section below is absent without a check of its own.
@@ -458,7 +355,7 @@ export default function ShareView() {
                 <PaymentHistorySection history={data.paymentHistory} />
             )}
             {data.refundNotices && data.refundNotices.length > 0 && (
-                <RefundNoticesSection notices={data.refundNotices} shareCtx={shareCtx} versioned={versioned} onResponded={versioned ? () => loadShareData(true) : undefined} />
+                <RefundNoticesSection notices={data.refundNotices} shareCtx={shareCtx} onResponded={() => loadShareData(true)} />
             )}
             {data.disputes && data.disputes.length > 0 && <DisputesSection disputes={data.disputes} shareCtx={shareCtx} />}
         </div>
@@ -598,6 +495,12 @@ function HouseholdTotalWithCredits({ billsSubtotal, ps, serviceCredits, carriedI
                     {notApplied > 0 && <tr><td>Not applied this year</td><td className="share-cell-number">{signedCurrency(notApplied)}</td></tr>}
                     {carriedItems?.unusedCredit > 0 && <tr><td>Unused {carriedItems.fromYear || 'previous year'} credit</td><td className="share-cell-number">{signedCurrency(carriedItems.unusedCredit)}</td></tr>}
                     <tr className="share-total-row"><td>Household Total</td><td className="share-cell-number"><strong>{formatCurrency(netAnnual)}</strong></td></tr>
+                    {ps?.usageChargesBilled > 0 && (
+                        <>
+                            <tr><td>Usage charges billed</td><td className="share-cell-number">{signedCurrency(ps.usageChargesBilled)}</td></tr>
+                            <tr className="share-total-row"><td>Total owed</td><td className="share-cell-number"><strong>{formatCurrency(ps.totalOwed)}</strong></td></tr>
+                        </>
+                    )}
                 </tbody>
             </table>
         </div>
@@ -614,7 +517,7 @@ function HouseholdBillsSection({ data, canDispute, shareCtx, isSettled, billsSub
 
     return (
         <div className="share-section">
-            {hasCredits || data.carriedItems
+            {hasCredits || data.carriedItems || ps?.usageChargesBilled > 0
                 ? <HouseholdTotalWithCredits billsSubtotal={billsSubtotal} ps={ps} serviceCredits={serviceCredits} carriedItems={data.carriedItems} carriedToggle={carriedToggle} />
                 : (!isSingleMember && ps && (
                     <div className="share-household-total">
@@ -698,8 +601,11 @@ function BillsTable({ bills, canDispute, onRequestReview }) {
 }
 
 function PaymentSummarySection({ ps }) {
-    const pctPaid = ps.combinedAnnualTotal > 0 ? Math.min(100, Math.round((ps.totalPaid / ps.combinedAnnualTotal) * 100)) : 0;
+    // Share of the total owed that is paid, or null when nothing is owed: no percentage of zero.
+    const pctPaid = ps.totalOwed > 0 ? Math.min(100, Math.max(0, Math.round((ps.totalPaid / ps.totalOwed) * 100))) : null;
     const { isOwed, isSettled } = derivePaymentState(ps);
+    // The annual total leaves billed Usage Charges out, so the sum that the balance starts from gets its own card.
+    const totalOwedCard = ps.usageChargesBilled > 0 && <div className="share-stat-card"><div className="share-stat-label">Total owed</div><div className="share-stat-value type-display">{formatCurrency(ps.totalOwed)}</div></div>;
 
     // The lead callout (rendered above the bills) carries the settled/owed
     // headline; these cards carry the supporting figures. Settled collapses to the
@@ -712,17 +618,32 @@ function PaymentSummarySection({ ps }) {
                     <>
                         <div className="share-stat-card"><div className="share-stat-label">Your share</div><div className="share-stat-value type-display">{formatCurrency(ps.combinedMonthlyTotal)}<span className="share-stat-unit">/mo</span></div></div>
                         <div className="share-stat-card"><div className="share-stat-label">Annual total</div><div className="share-stat-value type-display">{formatCurrency(ps.combinedAnnualTotal)}</div></div>
+                        {totalOwedCard}
                     </>
                 ) : (
                     <>
                         <div className="share-stat-card"><div className="share-stat-label">Annual Total</div><div className="share-stat-value type-display">{formatCurrency(ps.combinedAnnualTotal)}</div></div>
+                        {totalOwedCard}
                         <div className="share-stat-card"><div className="share-stat-label">Paid to Date</div><div className="share-stat-value type-display paid">{formatCurrency(ps.totalPaid)}</div></div>
                         <div className="share-stat-card"><div className="share-stat-label">{isOwed ? 'Balance Due' : 'Balance Remaining'}</div><div className={'share-stat-value type-display ' + (isOwed ? 'owed' : 'settled-zero')}>{formatCurrency(ps.balanceRemaining)}</div></div>
                     </>
                 )}
             </div>
 
-            {!isSettled && (
+            {/* Money sent back or carried on is taken off the payments, never added to the bills. */}
+            {ps.refundsAndCarryForwards !== 0 && (
+                <div className="share-table-wrap">
+                    <table className="share-table">
+                        <tbody>
+                            <tr><td>Payments received</td><td className="share-cell-number">{formatCurrency(ps.paymentsReceived)}</td></tr>
+                            <tr><td>Refunds / credit carried forward</td><td className="share-cell-number">{signedCurrency(-ps.refundsAndCarryForwards)}</td></tr>
+                            <tr className="share-total-row"><td>Paid to date</td><td className="share-cell-number"><strong>{formatCurrency(ps.totalPaid)}</strong></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            )}
+
+            {!isSettled && pctPaid !== null && (
                 <>
                     <div className="share-progress">
                         <div className="share-progress-bar" style={{ width: pctPaid + '%' }} />
@@ -940,7 +861,7 @@ function PaymentHistorySection({ history }) {
     );
 }
 
-function RefundNoticesSection({ notices, shareCtx, versioned, onResponded }) {
+function RefundNoticesSection({ notices, shareCtx, onResponded }) {
     return (
         <div className="share-section">
             <h2 className="type-display">Your Refunds</h2>
@@ -949,7 +870,7 @@ function RefundNoticesSection({ notices, shareCtx, versioned, onResponded }) {
             </p>
             <div className="share-refunds-list">
                 {notices.map(n => (
-                    <RefundNoticeCard key={n.id} notice={n} shareCtx={shareCtx} versioned={versioned} onResponded={onResponded} />
+                    <RefundNoticeCard key={n.id} notice={n} shareCtx={shareCtx} onResponded={onResponded} />
                 ))}
             </div>
         </div>
@@ -970,7 +891,7 @@ function useStoredAnswer(stored) {
     return [answer, setAnswer];
 }
 
-function RefundNoticeCard({ notice, shareCtx, versioned, onResponded }) {
+function RefundNoticeCard({ notice, shareCtx, onResponded }) {
     const [confirmation, setConfirmation] = useStoredAnswer(notice.confirmation || null);
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState(null);
@@ -992,7 +913,7 @@ function RefundNoticeCard({ notice, shareCtx, versioned, onResponded }) {
             }
             setConfirmation(outcome === 'confirm' ? 'confirmed_by_member' : 'not_received');
             // A response can change what the household owes, so read the money again.
-            if (onResponded) onResponded();
+            onResponded();
         } catch (err) {
             console.error('Refund confirmation error:', err);
             setSubmitError(err.message || 'Could not record your response. Please try again.');
@@ -1010,8 +931,7 @@ function RefundNoticeCard({ notice, shareCtx, versioned, onResponded }) {
     return (
         <div className={'share-refund-item share-refund-item--' + stateKey}>
             <div className="share-refund-header">
-                {/* An unmarked payload keeps printing $0.00 for a missing amount until #676. */}
-                {(!versioned || notice.amount != null) && <strong>{formatCurrency(notice.amount)}</strong>}
+                {notice.amount != null && <strong>{formatCurrency(notice.amount)}</strong>}
                 {notice.method && <span className="share-refund-method">via {notice.method}</span>}
             </div>
             {created && <div className="share-refund-meta">Sent {created}</div>}

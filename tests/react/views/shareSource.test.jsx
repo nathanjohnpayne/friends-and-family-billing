@@ -1,7 +1,7 @@
 /**
  * Every path that creates or rebuilds a public share, through the real views, hooks and
- * services (#674): what reaches the producer seam, and that the written documents stay
- * the legacy ones. Only Firebase is replaced, by an in-memory Firestore.
+ * services (#674): what reaches the producer seam, and that the written documents hold
+ * exactly what the serializer gives for it (#676). Only Firebase is replaced, by an in-memory Firestore.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -33,7 +33,7 @@ import InvoicingTab from '@/app/views/Manage/InvoicingTab.jsx';
 import RefundNoticesTab from '@/app/views/Manage/RefundNoticesTab.jsx';
 import ReviewsTab from '@/app/views/Manage/ReviewsTab.jsx';
 import { buildShareDocument } from '@/lib/share-source.js';
-import { buildPublicShareData } from '@/lib/share.js';
+import { buildPublicMoneyPayload } from '@/lib/household-money.js';
 import { gate, memory, resetMemory } from '../helpers/memoryFirestore.js';
 
 const YEAR = 'users/u1/billingYears/2026';
@@ -132,9 +132,9 @@ async function billCharge(user) {
     await press(user, 'Bill & Notify');
 }
 
-/** The document the legacy builder gives for what the seam was handed. */
-const legacy = ({ source, link }) => buildPublicShareData(source.familyMembers, source.bills, source.payments, link.memberId, link.scopes,
-    link.ownerId, source.activeYear, source.settings, source.owedAdjustments, source.creditAdjustments);
+/** The document the serializer gives for what the seam was handed. */
+const serialized = ({ source, link }) => buildPublicMoneyPayload(source, { memberId: link.memberId, ownerId: link.ownerId, year: source.activeYear,
+    scopes: link.scopes, refundNotices: link.refundNotices.notices, paymentMethods: source.settings.paymentMethods });
 
 beforeEach(() => {
     resetMemory();
@@ -170,11 +170,12 @@ describe.each(CREATORS)('%s', (_name, view, memberId, create) => {
 
         // The link reads no more than it did: only its own older links, to prune them.
         expect(memory.reads.slice(reads).filter(path => path !== 'shareTokens')).toEqual([]);
-        // What is stored is still the legacy document, whatever the notices' state.
+        // Notices that are not loaded give a link without amounts, never a blocked one.
         const [stored] = written('publicShares');
-        expect(stored).toMatchObject(legacy(seam()[0]));
-        expect(stored).not.toHaveProperty('moneyProjectionVersion');
-        expect(stored).not.toHaveProperty('financialState');
+        const unread = how === 'error' || how === 'loading';
+        expect(stored).toMatchObject(serialized(seam()[0]));
+        expect(stored).toMatchObject({ moneyProjectionVersion: 1, financialState: unread ? 'unavailable' : 'available' });
+        for (const key of ['summary', 'paymentSummary', 'paymentMethods', 'paymentHistory', 'pendingCharges']) expect(Object.hasOwn(stored, key)).toBe(!unread);
         expect(stored).not.toHaveProperty('refundNotices');
         expect(written('shareTokens')).toEqual([expect.objectContaining({ id: stored.id, memberId, revoked: false })]);
     });
@@ -327,7 +328,7 @@ describe('a source and what happens around it', () => {
             expect(call.source.familyMembers.find(row => row.id === 2).linkedMembers).toEqual([1]);
         }
         expect(seam().at(-1).source.familyMembers.find(row => row.id === 2).householdName).toBe('Lake House');
-        expect(memory.docs['publicShares/ana']).toStrictEqual({ ...legacy(seam().find(call => call.link.memberId === 1)),
+        expect(memory.docs['publicShares/ana']).toStrictEqual({ ...serialized(seam().find(call => call.link.memberId === 1)),
             accessCount: 4, lastAccessedAt: 'before', expiresAt: 'later', revoked: false, updatedAt: 'SERVER_TIME' });
         expect(memory.docs).not.toHaveProperty('publicShares/gone');
     });

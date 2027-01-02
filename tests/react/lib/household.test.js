@@ -84,7 +84,7 @@ import {
 } from '@/lib/calculations.js';
 import { buildSavePayload, normalizeYearData } from '@/lib/persistence.js';
 import { buildNewYearData } from '@/lib/billing-year.js';
-import { buildPublicShareData } from '@/lib/share.js';
+import { buildShareDocument, currentNotices, finishNoticeRead, forgetNoticeRead, startNoticeRead } from '@/lib/share-source.js';
 
 function clearStore() {
     for (const key of Object.keys(mockStore)) delete mockStore[key];
@@ -495,7 +495,12 @@ describe('household name persistence', () => {
 // ── Share documents ──────────────────────────────────────────────────────
 
 describe('share documents after a contact change', () => {
-    beforeEach(() => clearStore());
+    beforeEach(() => {
+        clearStore();
+        // A mounted view has read the year's Refund Notices; without that read a link holds no amounts (#676).
+        finishNoticeRead(startNoticeRead('user-1', '2026'), []);
+    });
+    afterEach(() => forgetNoticeRead());
 
     const token = (hash, memberId, extra = {}) => {
         mockStore['shareTokens/' + hash] = {
@@ -520,8 +525,9 @@ describe('share documents after a contact change', () => {
         const s = svc.getState();
         for (const [hash, memberId] of [['h-erik', 1], ['h-anna', 2]]) {
             const tokenDoc = mockStore['shareTokens/' + hash];
-            const fresh = buildPublicShareData(s.familyMembers, s.bills, s.payments, memberId, tokenDoc.scopes,
-                'user-1', s.activeYear, s.settings, s.owedAdjustments);
+            const fresh = buildShareDocument(s, { ownerId: 'user-1', memberId, scopes: tokenDoc.scopes,
+                refundNotices: currentNotices('user-1', '2026') });
+            expect(fresh.financialState).toBe('available');
             expect(mockStore['publicShares/' + hash]).toEqual({
                 ...fresh, expiresAt: tokenDoc.expiresAt, revoked: false, updatedAt: '__SERVER_TIMESTAMP__'
             });
@@ -939,7 +945,8 @@ describe('share documents after a contact change', () => {
             const result = await change;
             expect(mockStore['shareTokens/' + tokenHash].memberId).toBe(1);
             expect(linkedIds(tokenHash)).toEqual([]); // Erik's own link now, not the household's
-            expect(mockStore['publicShares/' + tokenHash].paymentSummary.totalPaid).toBe(300); // his payment only
+            // His payment only, less the $25 refund he was sent (#676).
+            expect(mockStore['publicShares/' + tokenHash].paymentSummary).toMatchObject({ paymentsReceived: 300, refundsAndCarryForwards: 25, totalPaid: 275 });
             expect(result.shareDocsRebuilt).toBe(1);
         });
 

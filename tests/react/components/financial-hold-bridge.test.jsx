@@ -448,14 +448,15 @@ describe('household integrity consumer contract', () => {
         vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
         control.state.familyMembers = [{ ...members[0], linkedMembers: [2] }, members[1], members[2]];
         // The contact changes while this link waits for its turn.
-        const current = { ...control.state, familyMembers: planHouseholdEdit(control.state.familyMembers, { contactId: 2, memberIds: [1, 2] }).familyMembers };
+        const current = { ...control.state, familyMembers: planHouseholdEdit(control.state.familyMembers, { contactId: 2, memberIds: [1, 2] }).familyMembers,
+            refundNotices: { state: 'ready', ownerId: 'test-user', yearId: '2026', notices: [] } };
         control.state.service.runShareLinkCreation.mockImplementation((_yearId, create) => create(current));
         mount(<InvoicingTab />);
         await user.click(screen.getByRole('button', { name: 'Preview' }));
         await user.click(screen.getByRole('button', { name: 'Generate share link' }));
         expect(control.state.service.runShareLinkCreation).toHaveBeenCalledWith('2026', expect.any(Function));
         expect(setDoc).toHaveBeenCalledWith('shareTokens/synthetic-hash', expect.objectContaining({ memberId: 1 }));
-        expect(setDoc).toHaveBeenCalledWith('publicShares/synthetic-hash', expect.objectContaining({ memberId: 1, linkedMembers: [] }));
+        expect(setDoc).toHaveBeenCalledWith('publicShares/synthetic-hash', expect.objectContaining({ memberId: 1, financialState: 'available', linkedMembers: [] }));
     });
 
     it('rechecks a preview-link entry after token hashing before any write or copy', async () => {

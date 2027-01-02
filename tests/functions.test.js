@@ -1,7 +1,7 @@
 // Cloud Functions unit coverage — pure helpers from functions/billing.js and the
 // functions/index.js `_testHelpers` export. Imports the modules directly (no VM
-// bundle, no script.js): the share-summary/charge/credit math behind resolveShareToken
-// and the submitDispute / submitRefundConfirmation validators.
+// bundle, no script.js): the share-summary/charge/credit math, resolveShareToken and
+// the submitDispute / submitRefundConfirmation validators.
 //
 // Migrated from the former tests/billing.test.js when the legacy /site/ app was
 // retired (#326). The legacy script.js VM tests were dropped with the app; the
@@ -9,11 +9,11 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const path = require('node:path');
 
 const {
     computeMemberSummary,
-    computeHouseholdBillTotal,
     buildPendingChargesForShare,
     buildPaymentHistoryForShare,
     projectMemberDisputes,
@@ -47,6 +47,9 @@ const {
     MAIL_CLAIM_LEASE_MS,
     MAIL_RECLAIM_WINDOW_MS,
 } = _testHelpers;
+
+const RAW_TOKEN = 'ab'.repeat(32);
+const RAW_TOKEN_HASH = crypto.createHash('sha256').update(RAW_TOKEN).digest('hex');
 
 // ──────────────── computeMemberSummary ───────────────────────
 
@@ -1344,103 +1347,64 @@ describe('processMailQueue trigger retries (#733)', () => {
     });
 });
 
-/** Exercise the exported HTTP function with Firestore mocked only at its SDK boundary. */
-async function resolveCarriedShare(t, { owedAdjustments, refreshOnly, scopes = ['summary:read'], cached = {}, yearOverrides = {} }) {
-    const writes = [];
-    const updates = [];
-    const audit = [];
-    const cache = { ...cached };
-    const year = {
-        label: '2027', familyMembers: [{ id: 1, name: 'Ada', linkedMembers: [2] }, { id: 2, name: 'Kenji', linkedMembers: [] }],
+/** One visit through the exported HTTP function, with Firestore mocked only at its SDK boundary. */
+async function resolveCarriedShare(t, { owedAdjustments, body = {}, scopes = ['summary:read'], cached, yearOverrides = {} }) {
+    const backend = shareBackend(t, { scopes, accessCount: 4 });
+    backend.docs['users/owner/billingYears/2027'] = {
+        label: '2027', status: 'open', familyMembers: [{ id: 1, name: 'Ada', linkedMembers: [2] }, { id: 2, name: 'Kenji', linkedMembers: [] }],
         bills: [{ id: 'next', name: 'Next subscription', amount: 100, billingFrequency: 'annual', members: [1, 2] }],
-        owedAdjustments, payments: [], settings: {}, ...yearOverrides
+        owedAdjustments, payments: [], creditAdjustments: [], settings: {}, ...yearOverrides
     };
-    const tokenData = { ownerId: 'owner', memberId: 1, billingYearId: '2027', scopes, accessCount: 4 };
-    const collection = (parts) => ({
-        doc: (id) => {
-            const document = [...parts, id];
-            return {
-                collection: (name) => collection([...document, name]),
-                get: async () => ({ exists: true, data: () => parts[0] === 'shareTokens' ? tokenData : year,
-                    ref: { update: async (data) => { updates.push(data); } } }),
-                set: async (data, options) => {
-                    assert.equal(parts[0], 'publicShares');
-                    writes.push({ data, options });
-                    for (const [key, value] of Object.entries(data)) {
-                        if (value?.isEqual?.(FieldValue.delete())) delete cache[key];
-                        else cache[key] = value;
-                    }
-                }
-            };
-        },
-        add: async (data) => { audit.push(data); }
-    });
-    const stub = t.mock.method(getFirestore(), 'collection', (name) => collection([name]));
-    let response;
-    let status;
-    const req = { method: 'POST', headers: {}, body: { token: 'a'.repeat(64), refreshOnly } };
-    const res = {
-        set() {},
-        status(code) { status = code; return this; },
-        json(data) { response = data; return this; }
-    };
-    try {
-        await resolveShareToken(req, res);
-    } finally {
-        stub.mock.restore();
-    }
-    assert.equal(status, 200);
-    return { response, writes, updates, audit, cache };
+    const cachePath = 'publicShares/' + RAW_TOKEN_HASH;
+    if (cached) backend.docs[cachePath] = cached;
+    const result = await backend.post(resolveShareToken, { token: RAW_TOKEN, ...body });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.financialState, 'available');
+    assert.equal(backend.currentToken(), backend.token, 'a visit must not write the token');
+    assert.deepEqual(backend.added, [], 'a visit must add no document');
+    return { response: result.body, cache: backend.docs[cachePath] };
 }
 
 describe('resolveShareToken carried-items reconciliation (#602)', () => {
-    for (const refreshOnly of [false, true]) {
-        it(`includes the same legacy carry in the response and ${refreshOnly ? 'refresh' : 'cache-miss'} document`, async (t) => {
-            const seed = { memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: -20 };
-            const result = await resolveCarriedShare(t, { owedAdjustments: [seed], refreshOnly,
-                cached: refreshOnly ? { accessCount: 7, lastAccessedAt: 'keep', unrelated: 'keep' } : {} });
+    for (const [visitor, body] of [['a visit', {}], ['Try again', { fresh: true }], ['a page from before #676 that asks for a refresh', { refreshOnly: true }]]) {
+        it(`includes the same legacy carry in the response and the document for ${visitor}`, async (t) => {
+            const seed = { id: 'seed', memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: -20 };
+            const result = await resolveCarriedShare(t, { owedAdjustments: [seed], body, cached: { accessCount: 7, unrelated: 'dropped' } });
             assert.deepEqual(result.response.carriedItems, {
                 fromYear: '2026', notApplied: 0, remainingCredit: 0, unusedCredit: 0, total: -20,
                 items: [{ kind: 'legacy', description: 'Carried from 2026', amount: -20 }]
             });
             assert.deepEqual(result.cache.carriedItems, result.response.carriedItems);
-            assert.deepEqual(result.writes[0].options, { merge: true });
-            assert.deepEqual(result.response.paymentSummary, { combinedAnnualTotal: 80, combinedMonthlyTotal: 6.67, totalPaid: 0, balanceRemaining: 80 });
-            assert.equal(result.cache.accessCount, refreshOnly ? 7 : 5);
-            assert.equal(result.updates.length, refreshOnly ? 0 : 1);
-            assert.equal(result.audit.length, refreshOnly ? 0 : 1);
-            if (refreshOnly) {
-                assert.equal(result.cache.lastAccessedAt, 'keep');
-                assert.equal(result.cache.unrelated, 'keep');
-                assert.ok(!Object.hasOwn(result.writes[0].data, 'lastAccessedAt'));
-            }
+            assert.deepEqual(result.response.paymentSummary, { combinedAnnualTotal: 80, combinedMonthlyTotal: 6.67, usageChargesBilled: 0, totalOwed: 80,
+                paymentsReceived: 0, refundsAndCarryForwards: 0, totalPaid: 0, balanceRemaining: 80 });
+            // Every visit counts once, and the document is replaced, not merged.
+            assert.equal(result.cache.accessCount, 8);
+            assert.ok(!Object.hasOwn(result.cache, 'unrelated'));
         });
 
-        it(`removes stale carried details on ${refreshOnly ? 'refresh' : 'cache miss'} when no seeds remain`, async (t) => {
-            const result = await resolveCarriedShare(t, { owedAdjustments: [], refreshOnly,
-                cached: { carriedItems: { privateStaleValue: true }, unrelated: 'keep' } });
+        it(`removes stale carried details for ${visitor} when no seeds remain`, async (t) => {
+            const result = await resolveCarriedShare(t, { owedAdjustments: [], body, cached: { carriedItems: { privateStaleValue: true } } });
             assert.ok(!Object.hasOwn(result.response, 'carriedItems'));
             assert.ok(!Object.hasOwn(result.cache, 'carriedItems'));
-            assert.ok(result.writes[0].data.carriedItems.isEqual(FieldValue.delete()));
-            assert.equal(result.cache.unrelated, 'keep');
         });
     }
 
     it('keeps zero-net itemized carry in both the response and cache', async (t) => {
-        const seed = { memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: 0,
-            items: [{ memberId: 2, kind: 'usage_charge', basis: 'member', description: 'Activation', amount: 10 },
-                { memberId: 1, kind: 'credit', basis: 'credit', description: 'Credit', amount: -10 }] };
-        const result = await resolveCarriedShare(t, { owedAdjustments: [seed], refreshOnly: true });
+        const seed = { id: 'seed', memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: 0,
+            items: [{ sourceId: 'a', memberId: 2, kind: 'usage_charge', basis: 'member', description: 'Activation', amount: 10 },
+                { sourceId: 'b', memberId: 1, kind: 'credit', basis: 'credit', description: 'Credit', amount: -10, detail: [{ kind: 'unused', description: 'Unused', amount: -10 }] }] };
+        const result = await resolveCarriedShare(t, { owedAdjustments: [seed] });
         assert.equal(result.response.carriedItems.total, 0);
         assert.deepEqual(result.response.carriedItems.items.map((item) => item.amount), [10, -10]);
         assert.deepEqual(result.cache.carriedItems, result.response.carriedItems);
         assert.equal(result.response.paymentSummary.combinedAnnualTotal, 100);
-        assert.deepEqual(Object.keys(result.response).sort(), ['billingYearId', 'carriedItems', 'linkedMembers', 'memberId', 'memberName', 'ownerId', 'paymentSummary', 'scopes', 'summary', 'year']);
+        assert.deepEqual(Object.keys(result.response).sort(), ['billingYearId', 'carriedItems', 'financialState', 'linkedMembers', 'memberId', 'memberName',
+            'moneyProjectionVersion', 'ownerId', 'paymentSummary', 'scopes', 'summary', 'year']);
     });
 
     it('drops the Service Credits a removed bill voided, and the cached ones (#765)', async (t) => {
         // The stored year after removing a $120 bill that carried a $100 credit.
-        const result = await resolveCarriedShare(t, { refreshOnly: true, cached: { serviceCredits: { items: [{ amount: 100 }], total: 100 } },
+        const result = await resolveCarriedShare(t, { cached: { serviceCredits: { items: [{ amount: 100 }], total: 100 } },
             owedAdjustments: [{ id: 'c1', memberId: 1, billId: 101, kind: 'service_credit', status: 'voided', amount: 100, reason: 'Outage' }],
             yearOverrides: { bills: [{ id: 102, name: 'Harbor Storage', amount: 60, billingFrequency: 'annual', members: [1] }] } });
         assert.equal(result.response.paymentSummary.combinedAnnualTotal, 60);
@@ -1450,75 +1414,65 @@ describe('resolveShareToken carried-items reconciliation (#602)', () => {
 
     it('does not expose carried data without summary scope and deletes an old cached value', async (t) => {
         const result = await resolveCarriedShare(t, {
-            owedAdjustments: [{ memberId: 1, kind: 'carry_opening', status: 'carried_in', amount: -20, fromYear: '2026' }],
-            scopes: ['paymentMethods:read'], refreshOnly: true, cached: { carriedItems: { stale: true } }
+            owedAdjustments: [{ id: 'seed', memberId: 1, kind: 'carry_opening', status: 'carried_in', amount: -20, fromYear: '2026' }],
+            scopes: ['paymentMethods:read'], cached: { carriedItems: { stale: true } }
         });
         assert.ok(!Object.hasOwn(result.response, 'carriedItems'));
         assert.ok(!Object.hasOwn(result.cache, 'carriedItems'));
-        assert.deepEqual(result.response.paymentLinks, []);
+        assert.ok(!Object.hasOwn(result.response, 'paymentLinks'));
         assert.deepEqual(result.response.paymentMethods, []);
     });
 });
 
 
 describe('resolveShareToken — household rounding and writer/cache parity (#620)', () => {
-    for (const refreshOnly of [false, true]) {
-        for (const fixture of [
-            { name: 'annual thirds', amount: 100, billingFrequency: 'annual', incoming: 0, credit: 0, expected: 66.67 },
-            { name: 'unused incoming credit', amount: 100, billingFrequency: 'annual', incoming: -100, credit: 0, expected: 0 },
-            { name: 'partly used incoming credit', amount: 100, billingFrequency: 'annual', incoming: -20, credit: 0, expected: 46.67 },
-            { name: 'fractional monthly shares with adjustments', amount: 7.01, billingFrequency: 'monthly', incoming: 5.01, credit: 1.02, expected: 37.64 },
-            { name: 'sub-cent adjustments before rounding', amount: 100, billingFrequency: 'annual', incoming: 0.001, credit: 0.004, expected: 66.66 }
-        ]) {
-            it(`${fixture.name} agrees across client, ${refreshOnly ? 'refresh' : 'cache miss'}, and healed cache`, async (t) => {
-                const { buildPublicShareData } = await import('../src/lib/share.js');
-                const { getHouseholdFinancials } = await import('../src/lib/calculations.js');
-                const members = [{ id: 1, name: 'Ada', linkedMembers: [2] },
-                    { id: 2, name: 'Kenji', linkedMembers: [] }, { id: 3, name: 'Other', linkedMembers: [] }, { id: 4, name: 'Fourth', linkedMembers: [] }, { id: 5, name: 'Fifth', linkedMembers: [] }];
-                const bills = [{ id: 'bill', name: 'Subscription', amount: fixture.amount,
-                    billingFrequency: fixture.billingFrequency, members: fixture.billingFrequency === 'annual' ? [1, 2, 3] : [1, 2, 3, 4, 5] }];
-                const owedAdjustments = [
-                    { id: 'fixture-30', memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: fixture.incoming },
-                    ...(fixture.credit ? [{ id: 'service', memberId: 2, kind: 'service_credit', status: 'active', amount: fixture.credit }] : []),
-                    { id: 'fixture-32', memberId: 3, kind: 'service_credit', status: 'active', amount: 999 },
-                    { id: 'fixture-33', memberId: 1, kind: 'service_credit', status: 'voided', amount: 999 },
-                    { id: 'fixture-34', memberId: 2, kind: 'carry_opening', status: 'voided', amount: 999 }
-                ];
-                const payments = fixture.incoming < 0 ? []
-                    : [{ id: 'fixture-35', memberId: 1, amount: 0.001 }, { id: 'fixture-36', memberId: 2, amount: 0.001 }, { id: 'fixture-37', memberId: 3, amount: 999 }];
-                const client = buildPublicShareData(members, bills, payments, 1, ['summary:read'], 'owner', { id: '2027' }, {}, owedAdjustments);
-                const result = await resolveCarriedShare(t, { owedAdjustments, refreshOnly,
-                    yearOverrides: { familyMembers: members, bills, payments },
-                    cached: { paymentSummary: { combinedAnnualTotal: 999 }, unrelated: 'keep' } });
-                const cents = amount => Math.round(amount * 100) / 100;
-                const financials = getHouseholdFinancials(members[0], { familyMembers: members, bills, payments, creditAdjustments: [], owedAdjustments }, { reopenedAdjustmentIds: null });
-                assert.equal(cents(computeHouseholdBillTotal(members, bills, 1, [2])), cents(financials.grossOwed));
-                assert.equal(result.response.paymentSummary.combinedAnnualTotal, fixture.expected);
-                // M3/M4 writers intentionally retain the legacy numerical version.
-                // Canonical source authority differs for aggregate sub-cent inputs.
-                assert.equal(financials.ok, true);
-                assert.equal(financials.owed, fixture.credit === 0.004 ? 66.67 : fixture.expected);
-                assert.deepEqual(result.response.paymentSummary, client.paymentSummary);
-                assert.deepEqual(result.cache.paymentSummary, result.response.paymentSummary);
-                assert.equal(result.cache.unrelated, 'keep');
-                assert.equal(result.response.summary.annualTotal, client.summary.annualTotal);
-                assert.equal(result.response.linkedMembers[0].annualTotal, client.linkedMembers[0].annualTotal);
-                assert.deepEqual(result.cache.summary, result.response.summary);
-                assert.deepEqual(result.cache.linkedMembers, result.response.linkedMembers);
-                if (fixture.billingFrequency === 'annual') {
-                    assert.equal(result.response.summary.annualTotal, 33.33);
-                    assert.equal(result.response.linkedMembers[0].annualTotal, 33.33);
-                }
-                if (fixture.incoming === -100) {
-                    assert.equal(result.response.carriedItems.remainingCredit, 33.33);
-                    assert.equal(result.response.carriedItems.notApplied, 33.33);
-                    assert.equal(result.response.carriedItems.unusedCredit, 33.33);
-                    assert.equal(cents(financials.grossOwed) + result.response.carriedItems.total + result.response.carriedItems.remainingCredit, 0);
-                    assert.equal(financials.cents.credit, 3333);
-                }
-                if (fixture.incoming < 0) assert.deepEqual(result.cache.carriedItems, result.response.carriedItems);
-            });
-        }
+    for (const fixture of [
+        { name: 'annual thirds', amount: 100, billingFrequency: 'annual', incoming: 0, credit: 0, expected: 66.67 },
+        { name: 'unused incoming credit', amount: 100, billingFrequency: 'annual', incoming: -100, credit: 0, expected: 0 },
+        { name: 'partly used incoming credit', amount: 100, billingFrequency: 'annual', incoming: -20, credit: 0, expected: 46.67 },
+        { name: 'fractional monthly shares with adjustments', amount: 7.01, billingFrequency: 'monthly', incoming: 5.01, credit: 1.02, expected: 37.64 },
+        // The old writers summed first and rounded once (66.66). The authority gives 66.67.
+        { name: 'sub-cent adjustments before rounding', amount: 100, billingFrequency: 'annual', incoming: 0.001, credit: 0.004, expected: 66.67 }
+    ]) {
+        it(`${fixture.name} agrees across the app, the client writer, the response and the document`, async (t) => {
+            const { buildPublicMoneyPayload } = await import('../src/lib/household-money.js');
+            const { getHouseholdFinancials } = await import('../src/lib/calculations.js');
+            const members = [{ id: 1, name: 'Ada', linkedMembers: [2] },
+                { id: 2, name: 'Kenji', linkedMembers: [] }, { id: 3, name: 'Other', linkedMembers: [] }, { id: 4, name: 'Fourth', linkedMembers: [] }, { id: 5, name: 'Fifth', linkedMembers: [] }];
+            const bills = [{ id: 'bill', name: 'Subscription', amount: fixture.amount,
+                billingFrequency: fixture.billingFrequency, members: fixture.billingFrequency === 'annual' ? [1, 2, 3] : [1, 2, 3, 4, 5] }];
+            const owedAdjustments = [
+                { id: 'fixture-30', memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2026', amount: fixture.incoming },
+                ...(fixture.credit ? [{ id: 'service', memberId: 2, kind: 'service_credit', status: 'active', amount: fixture.credit }] : []),
+                { id: 'fixture-32', memberId: 3, kind: 'service_credit', status: 'active', amount: 999 },
+                { id: 'fixture-33', memberId: 1, kind: 'service_credit', status: 'voided', amount: 999 },
+                { id: 'fixture-34', memberId: 2, kind: 'carry_opening', status: 'voided', amount: 999 }
+            ];
+            const payments = fixture.incoming < 0 ? []
+                : [{ id: 'fixture-35', memberId: 1, amount: 0.001 }, { id: 'fixture-36', memberId: 2, amount: 0.001 }, { id: 'fixture-37', memberId: 3, amount: 999 }];
+            const source = { familyMembers: members, bills, payments, creditAdjustments: [], owedAdjustments };
+            const client = buildPublicMoneyPayload(source, { memberId: 1, ownerId: 'owner', year: { id: '2027', label: '2027', status: 'open' }, scopes: ['summary:read'], refundNotices: [] });
+            const result = await resolveCarriedShare(t, { owedAdjustments, yearOverrides: { familyMembers: members, bills, payments },
+                cached: { paymentSummary: { combinedAnnualTotal: 999 } } });
+            const financials = getHouseholdFinancials(members[0], source, { reopenedAdjustmentIds: null });
+            const ps = result.response.paymentSummary;
+            const cents = (amount) => Math.round(amount * 100);
+            assert.equal(ps.combinedAnnualTotal, fixture.expected);
+            assert.equal(financials.owed, fixture.expected);
+            assert.deepEqual([ps.totalPaid, ps.balanceRemaining].map(cents), [financials.cents.N, financials.cents.balance]);
+            assert.deepEqual(result.response, client);
+            for (const key of ['paymentSummary', 'summary', 'linkedMembers', 'carriedItems']) assert.deepEqual(result.cache[key], result.response[key]);
+            if (fixture.billingFrequency === 'annual') {
+                assert.equal(result.response.summary.annualTotal, 33.33);
+                assert.equal(result.response.linkedMembers[0].annualTotal, 33.33);
+            }
+            if (fixture.incoming === -100) {
+                assert.equal(result.response.carriedItems.remainingCredit, 33.33);
+                assert.equal(result.response.carriedItems.notApplied, 33.33);
+                assert.equal(result.response.carriedItems.unusedCredit, 33.33);
+                assert.equal(financials.cents.credit, 3333);
+            }
+        });
     }
 });
 
@@ -1945,6 +1899,13 @@ describe('publicMoneySourceInput covers whatever can change a public payload (#6
             { refundNotices, scopes: ['summary:read'] },
             { refundNotices, expiresAt: Timestamp.fromMillis(1798761600123) },
         ]) assert.notEqual(fingerprint(source(), context(changed)), base, JSON.stringify(changed));
+        // A list or status that an older year never stored gives the payload of an empty or open one, under its own digest.
+        const { creditAdjustments: _credits, ...older } = source({ creditAdjustments: [] });
+        assert.deepEqual(build(older, context()), build(source({ creditAdjustments: [] }), context()));
+        assert.notEqual(fingerprint(older, context()), fingerprint(source({ creditAdjustments: [] }), context()));
+        const { status: _status, ...noStatus } = year;
+        assert.deepEqual(build(source(), context({ year: noStatus })), build(source(), context()));
+        assert.notEqual(fingerprint(source(), context({ year: noStatus })), fingerprint(source(), context()));
         // A failed notice read is not an empty list, and a report stays covered in a closed year.
         assert.notEqual(fingerprint(source(), context({ refundNotices: undefined })), fingerprint(source(), context()));
         const closed = { year: { ...year, status: 'closed' } };
@@ -2036,33 +1997,87 @@ describe('publicMoneySourceInput covers whatever can change a public payload (#6
     });
 });
 
-describe('share admission is inactive until #676', () => {
-    it('is exported for tests only, and no handler calls it', () => {
-        const code = stripComments(fs.readFileSync(path.join(FUNCTIONS_DIR, 'index.js'), 'utf8'));
-        assert.equal(typeof _testHelpers.admitShareVisit, 'function');
-        assert.deepEqual(code.match(/.*\badmitShareVisit\b.*/g), ['async function admitShareVisit(hash, { fresh = false } = {}) {', '  admitShareVisit,']);
-        for (const file of listFunctionSources()) {
-            if (path.basename(file) !== 'index.js') assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /admitShareVisit|shareCacheAdmissions/);
-        }
+// ──────────────── One source of public money (#676) ───────────────────────
+
+const REPO_DIR = path.join(__dirname, '..');
+const sourceCode = (file) => stripComments(fs.readFileSync(path.join(REPO_DIR, file), 'utf8'));
+function listSources(dir) {
+    return fs.readdirSync(path.join(REPO_DIR, dir), { withFileTypes: true }).flatMap((entry) => {
+        const file = dir + '/' + entry.name;
+        if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : listSources(file);
+        return /\.(js|jsx|mjs|cjs)$/.test(entry.name) ? [file] : [];
+    });
+}
+
+describe('every public amount comes from one admission (#676)', () => {
+    it('answers resolveShareToken from admitShareVisit, which no other handler calls', () => {
+        const code = sourceCode('functions/index.js');
+        assert.deepEqual(code.match(/.*\badmitShareVisit\b.*/g).map((line) => line.trim()),
+            ['const admission = await admitShareVisit(sha256(token), { fresh: fresh === true });', 'async function admitShareVisit(hash, { fresh = false } = {}) {', 'admitShareVisit,']);
+        assert.deepEqual(listSources('functions').filter((file) => /shareCacheAdmissions/.test(sourceCode(file))), ['functions/index.js']);
     });
 
-    it('leaves resolveShareToken without a certificate, a version marker or a transaction', async (t) => {
+    it('has no older projection, self-heal, refresh request or visitor log left', () => {
+        const sources = [...listSources('functions'), ...listSources('src')];
+        const using = (pattern) => sources.filter((file) => pattern.test(sourceCode(file)));
+        assert.deepEqual(using(/refreshOnly/), []);
+        assert.deepEqual(using(/share_link_accessed/), []);
+        // The old writers stay for their tests until they are removed; no code that runs may use them.
+        assert.deepEqual(using(/buildPublicShareData/), ['src/lib/share.js']);
+        const imports = sourceCode('functions/index.js').match(/const \{([^}]*)\} = require\("\.\/billing"\)/);
+        assert.deepEqual(imports[1].split(',').map((name) => name.trim()).filter(Boolean), ['projectMemberDisputes']);
+        // One place in the Functions touches the public document: the admission.
+        assert.equal(sourceCode('functions/index.js').match(/publicShares/g).length, 1);
+    });
+
+    it('leaves the share page without a cache read, a count write or a token hash', () => {
+        const page = sourceCode('src/app/views/ShareView.jsx');
+        for (const gone of [/publicShares['"]/, /updateDoc|setDoc|increment|runTransaction|onSnapshot/, /hashToken/, /isShareTokenStale/, /accessCount|lastAccessedAt/]) assert.doesNotMatch(page, gone);
+        // The one document the page still reads is a payment method's QR code.
+        assert.deepEqual(page.match(/getDoc\(doc\([^)]*\)/g), ["getDoc(doc(db, 'publicQrCodes', docId)"]);
+    });
+});
+
+describe('resolveShareToken (#676)', () => {
+    const PROJECTED = 'shareCacheAdmissions/' + RAW_TOKEN_HASH;
+
+    it('projects again for `fresh: true` only, and every other value is an ordinary visit', async (t) => {
+        const backend = shareBackend(t, { scopes: ['summary:read'] });
+        const projects = async (body) => {
+            const before = backend.docs[PROJECTED];
+            assert.equal((await backend.post(resolveShareToken, { token: RAW_TOKEN, ...body })).status, 200);
+            return backend.docs[PROJECTED] !== before;
+        };
+        assert.equal(await projects({}), true); // nothing was certified yet
+        for (const body of [{}, { fresh: false }, { fresh: 'true' }, { fresh: 1 }, { fresh: {} }, { fresh: [true] }, { fresh: null }, { refreshOnly: true }]) {
+            assert.equal(await projects(body), false, JSON.stringify(body));
+        }
+        assert.equal(await projects({ fresh: true }), true);
+    });
+
+    it('answers a failed admission with 503 and no cause, amount or stale copy', async (t) => {
+        const errors = t.mock.method(console, 'error', () => {});
         const backend = shareBackend(t);
-        t.mock.method(getFirestore(), 'runTransaction', () => assert.fail('resolveShareToken must not start a transaction'));
+        backend.docs['publicShares/' + RAW_TOKEN_HASH] = { paymentSummary: { balanceRemaining: 123.45 }, accessCount: 3 };
+        t.mock.method(getFirestore(), 'runTransaction', async () => { throw new Error('secret cause at users/owner'); });
         const result = await backend.post(resolveShareToken, { token: RAW_TOKEN });
-        assert.equal(result.status, 200);
-        for (const key of ['moneyProjectionVersion', 'financialState']) assert.equal(key in result.body, false);
+        assert.equal(result.status, 503);
+        assert.deepEqual(result.body, { error: 'We can’t load this page right now. Please try again.', recoverable: true });
+        assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [['Share admission failed.']]);
+    });
+
+    it('refuses a request without a usable token before it reads anything', async (t) => {
+        const backend = shareBackend(t);
+        t.mock.method(getFirestore(), 'runTransaction', () => assert.fail('no token, no read'));
+        for (const body of [undefined, {}, { token: '' }, { token: 5 }, { token: { a: 1 } }]) assert.equal((await backend.post(resolveShareToken, body)).status, 400);
     });
 });
 
 // ──────────────── Share-link credentials (#464) ───────────────────────
 
-const crypto = require('node:crypto');
 const { requestShareLink, submitDisputeDecision } = require(path.join(FUNCTIONS_DIR, 'index'));
 const { clearRawShareTokens, clearSavedInvoiceLinks, main: clearRawShareTokensMain } = require('../scripts/clear-raw-share-tokens.cjs');
 
-const RAW_TOKEN = 'ab'.repeat(32);
-const RAW_TOKEN_HASH = crypto.createHash('sha256').update(RAW_TOKEN).digest('hex');
 const HOUR_MS = 60 * 60 * 1000;
 
 /** Documents by path behind the real HTTP handlers, with Firestore mocked at its SDK boundary. */
@@ -2077,7 +2092,7 @@ function shareBackend(t, tokenFields = {}) {
     const added = [];
     const ref = (docPath) => ({
         path: docPath,
-        get: async () => ({ exists: docPath in docs, data: () => docs[docPath], ref: ref(docPath) }),
+        get: async () => ({ id: docPath.split('/').pop(), exists: docPath in docs, data: () => docs[docPath], ref: ref(docPath) }),
         set: async (data) => { docs[docPath] = { ...docs[docPath], ...data }; },
         update: async (data) => { docs[docPath] = { ...docs[docPath], ...data }; },
         collection: (name) => collection(docPath + '/' + name)
@@ -2085,6 +2100,7 @@ function shareBackend(t, tokenFields = {}) {
     const collection = (collectionPath) => ({
         doc: (id) => ref(collectionPath + '/' + id),
         add: async (data) => { added.push({ collection: collectionPath, data }); },
+        get: async () => ({ docs: await Promise.all(Object.keys(docs).filter((docPath) => docPath.slice(0, docPath.lastIndexOf('/')) === collectionPath).map((docPath) => ref(docPath).get())) }),
         where() {
             assert.notEqual(collectionPath, 'shareTokens', 'a stored token must never be looked up by query');
             return { where: this.where, get: async () => ({ docs: [] }) };
@@ -2093,10 +2109,13 @@ function shareBackend(t, tokenFields = {}) {
     t.mock.method(getFirestore(), 'collection', collection);
     t.mock.method(getFirestore(), 'runTransaction', (fn) => fn({
         get: (docRef) => docRef.get(),
+        set: (docRef, data) => { docs[docRef.path] = data; },
         update: (docRef, data) => { docs[docRef.path] = { ...docs[docRef.path], ...data }; }
     }));
     t.mock.method(getAuth(), 'getUser', async () => ({ email: 'owner@example.com' }));
     return {
+        docs,
+        added,
         token: docs['shareTokens/' + RAW_TOKEN_HASH],
         currentToken: () => docs['shareTokens/' + RAW_TOKEN_HASH],
         mail: () => added.filter((a) => a.collection === 'mailQueue').map((a) => a.data),
@@ -2166,7 +2185,7 @@ describe('requestShareLink requires the raw token of a dead link (#464)', () => 
             assert.match(result.body.error, /still works/);
             assert.equal(backend.mail().length, 0);
             assert.equal(backend.currentToken(), backend.token, 'the token document must not be written');
-            assert.equal((await backend.post(resolveShareToken, { token: RAW_TOKEN, refreshOnly: true })).status, 200);
+            assert.equal((await backend.post(resolveShareToken, { token: RAW_TOKEN })).status, 200);
         });
     }
 });

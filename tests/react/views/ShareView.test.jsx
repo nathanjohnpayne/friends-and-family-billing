@@ -17,7 +17,6 @@ const mockUpdateDoc = vi.fn();
 const mockCollection = vi.fn();
 const mockAddDoc = vi.fn();
 const mockServerTimestamp = vi.fn(() => 'SERVER_TIMESTAMP');
-const mockIncrement = vi.fn(n => n);
 
 vi.mock('firebase/firestore', () => ({
     doc: (...args) => mockDoc(...args),
@@ -25,12 +24,7 @@ vi.mock('firebase/firestore', () => ({
     updateDoc: (...args) => mockUpdateDoc(...args),
     collection: (...args) => mockCollection(...args),
     addDoc: (...args) => mockAddDoc(...args),
-    serverTimestamp: () => mockServerTimestamp(),
-    increment: n => mockIncrement(n)
-}));
-
-vi.mock('@/lib/validation.js', () => ({
-    hashToken: vi.fn(async (token) => 'hashed_' + token)
+    serverTimestamp: () => mockServerTimestamp()
 }));
 
 vi.mock('@/lib/formatting.js', () => ({
@@ -40,16 +34,9 @@ vi.mock('@/lib/formatting.js', () => ({
     getInitials: vi.fn((name) => (name || '').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) || '?')
 }));
 
-// Use real isShareTokenStale so the expired-cache-hit test validates actual logic
-vi.mock('@/lib/share.js', async () => {
-    const actual = await vi.importActual('@/lib/share.js');
-    return actual;
-});
-
 import ShareView from '@/app/views/ShareView.jsx';
-import { buildPublicShareData } from '@/lib/share.js';
+import { buildPublicMoneyPayload } from '@/lib/household-money.js';
 import { getHouseholdFinancials } from '@/lib/calculations.js';
-import { buildCarriedItemsForShare as cfBuildCarriedItemsForShare } from '../../../functions/billing.js';
 import { carriedMembers, carriedBills, carriedSeeds } from '../helpers/carriedShareFixture.js';
 import preCarriedShareCache from '../helpers/preCarriedShareCache.json';
 
@@ -122,75 +109,50 @@ function setToken(token) {
     });
 }
 
-/** Helper: configure getDoc to return an existing publicShares doc with given data.
- *  Includes validity fields (revoked: false, expiresAt: null) so cache is trusted. */
-function mockPublicSharesHit(data = sampleShareData) {
-    const freshTimestamp = { toDate: () => new Date() };
-    mockGetDoc.mockResolvedValue({
-        exists: () => true,
-        data: () => ({ ...data, revoked: false, expiresAt: null, updatedAt: freshTimestamp })
+/**
+ * The response the server gives for a test's page data: the version 1 markers, the fields that
+ * every version 1 payload has, and the scopes that grant each section the test supplies.
+ */
+function served(data) {
+    if ('moneyProjectionVersion' in data) return data;
+    const { summary, linkedMembers, paymentSummary, paymentMethods, pendingCharges, paymentHistory, refundNotices } = data;
+    const person = member => ({
+        monthlyTotal: 0, annualTotal: member.bills.reduce((sum, bill) => sum + bill.annualShare, 0), ...member,
+        bills: member.bills.map(bill => ({ billingFrequency: 'annual', canonicalAmount: bill.annualShare * bill.splitCount, ...bill }))
     });
-    mockUpdateDoc.mockResolvedValue();
-    mockDoc.mockReturnValue('doc-ref');
-    if ((data.scopes || []).includes('summary:read') && !data.carriedItems) {
-        global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => data });
-    }
+    const scopes = new Set([...data.scopes, 'summary:read', ...(paymentMethods ? ['paymentMethods:read'] : []), ...(pendingCharges ? ['usageCharges:read'] : []),
+        ...(paymentHistory ? ['payments:read'] : []), ...(refundNotices ? ['refunds:read'] : [])]);
+    return {
+        ...data, moneyProjectionVersion: 1, financialState: 'available', scopes: [...scopes],
+        summary: person(summary), linkedMembers: (linkedMembers || []).map(person),
+        paymentSummary: { combinedMonthlyTotal: 0, usageChargesBilled: 0, totalOwed: paymentSummary.combinedAnnualTotal,
+            paymentsReceived: paymentSummary.totalPaid, refundsAndCarryForwards: 0, ...paymentSummary },
+        ...(scopes.has('paymentMethods:read') ? { paymentMethods: paymentMethods || [] } : {}),
+        ...(scopes.has('usageCharges:read') ? { pendingCharges: pendingCharges || { charges: [], total: 0, count: 0 } } : {})
+    };
 }
+const answer = data => ({ ok: true, status: 200, json: async () => served(data) });
+const refusal = (body, status = 403) => ({ ok: false, status, json: async () => body });
 
-/** Helper: configure getDoc to return publicShares cache hit with expired token.
- *  The cached doc carries expiresAt in the past, so the client-side check fails
- *  and falls through to the CF which returns 403. */
-function mockPublicSharesHitButExpired(data = sampleShareData) {
-    const freshTimestamp = { toDate: () => new Date() };
-    mockGetDoc.mockResolvedValue({
-        exists: () => true,
-        data: () => ({ ...data, revoked: false, expiresAt: new Date('2020-01-01'), updatedAt: freshTimestamp })
-    });
-    mockDoc.mockReturnValue('doc-ref');
-}
-
-/** Helper: configure getDoc to return a legacy publicShares doc without validity fields.
- *  Should be treated as untrusted and fall through to CF. */
-function mockPublicSharesHitLegacy(data = sampleShareData) {
-    const freshTimestamp = { toDate: () => new Date() };
-    // No 'revoked' or 'expiresAt' fields — simulates pre-migration doc
-    mockGetDoc.mockResolvedValue({
-        exists: () => true,
-        data: () => ({ ...data, updatedAt: freshTimestamp })
-    });
-    mockDoc.mockReturnValue('doc-ref');
-}
-
-/** Helper: configure getDoc miss + fetch success. */
-function mockPublicSharesMissFetchOk(data = sampleShareData) {
-    mockGetDoc.mockResolvedValue({ exists: () => false });
-    mockDoc.mockReturnValue('doc-ref');
-    global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => data
-    });
-}
-
-/** Helper: configure getDoc miss + fetch error. */
-function mockPublicSharesMissFetchError(errorMsg = 'Token expired') {
-    mockGetDoc.mockResolvedValue({ exists: () => false });
-    mockDoc.mockReturnValue('doc-ref');
-    global.fetch = vi.fn().mockResolvedValue({
-        ok: false,
-        json: async () => ({ error: errorMsg })
-    });
+/** The server answers the page with this data. A read of Firestore fails the page's tests. */
+function serve(data = sampleShareData) {
+    global.fetch = vi.fn().mockResolvedValue(answer(data));
 }
 
 const originalLocation = window.location;
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockGetDoc.mockRejectedValue(new Error('The page must not read Firestore.'));
     global.fetch = vi.fn();
     // Reset window.open spy
     vi.spyOn(window, 'open').mockImplementation(() => null);
 });
 
 afterEach(() => {
+    // No test on this page opens a QR code, the one document it still reads itself (#676).
+    expect(mockGetDoc).not.toHaveBeenCalled();
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
     Object.defineProperty(window, 'location', {
         writable: true,
         value: originalLocation
@@ -219,66 +181,34 @@ describe('ShareView', () => {
     });
 
     // -----------------------------------------------------------------------
-    // 2. publicShares cache hit
+    // 2. The server answers: every visit, and nothing is read or counted here (#676)
     // -----------------------------------------------------------------------
-    describe('when publicShares doc exists (cache hit)', () => {
-        it('renders member name heading and bumps access count', async () => {
-            setToken('abc123');
-            mockPublicSharesHit();
-
-            render(<ShareView />);
-
-            await waitFor(() => {
-                expect(screen.getByText("Smith Household's Annual Billing Summary")).toBeInTheDocument();
-            });
-
-            // Verify updateDoc was called for access count bump
-            expect(mockUpdateDoc).toHaveBeenCalled();
-            expect(mockIncrement).toHaveBeenCalledWith(1);
-        });
-
-        it('renders year in subtitle', async () => {
-            setToken('abc123');
-            mockPublicSharesHit();
-
-            render(<ShareView />);
-
-            await waitFor(() => {
-                expect(screen.getByText(/billing summary for 2024/)).toBeInTheDocument();
-            });
-        });
-    });
-
-    // -----------------------------------------------------------------------
-    // 3. publicShares miss, resolveShareToken success
-    // -----------------------------------------------------------------------
-    describe('when publicShares misses and resolveShareToken succeeds', () => {
-        it('renders data from Cloud Function response', async () => {
+    describe('when the server answers', () => {
+        it('renders the page from one request, without a Firestore read or write', async () => {
             setToken('xyz789');
-            mockPublicSharesMissFetchOk();
+            serve();
 
             render(<ShareView />);
 
-            await waitFor(() => {
-                expect(screen.getByText("Smith Household's Annual Billing Summary")).toBeInTheDocument();
-            });
-
-            // Confirm fetch was called with correct payload
-            expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({
+            expect(await screen.findByText("Smith Household's Annual Billing Summary")).toBeInTheDocument();
+            expect(screen.getByText(/billing summary for 2024/)).toBeInTheDocument();
+            expect(global.fetch.mock.calls).toEqual([['/resolveShareToken', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token: 'xyz789' })
-            }));
+            }]]);
+            expect(mockGetDoc).not.toHaveBeenCalled();
+            expect(mockUpdateDoc).not.toHaveBeenCalled();
         });
     });
 
     // -----------------------------------------------------------------------
-    // 4. publicShares miss, resolveShareToken failure
+    // 3. The server refuses the link
     // -----------------------------------------------------------------------
-    describe('when publicShares misses and resolveShareToken fails', () => {
+    describe('when the server refuses the link', () => {
         it('shows server error message from response', async () => {
             setToken('bad_token');
-            mockPublicSharesMissFetchError('Token expired');
+            global.fetch = vi.fn().mockResolvedValue(refusal({ error: 'Token expired' }));
 
             render(<ShareView />);
 
@@ -288,52 +218,18 @@ describe('ShareView', () => {
             });
         });
 
-        it('shows generic error if response has no error field', async () => {
+        it.each([400, 403, 404])('shows generic error if a %s response has no error field', async status => {
             setToken('bad_token');
-            mockGetDoc.mockResolvedValue({ exists: () => false });
-            mockDoc.mockReturnValue('doc-ref');
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: false,
-                json: async () => ({})
-            });
+            global.fetch = vi.fn().mockResolvedValue(refusal({}, status));
 
             render(<ShareView />);
 
-            await waitFor(() => {
-                expect(screen.getByText(/invalid or has been removed/)).toBeInTheDocument();
-            });
-        });
-    });
-
-    // -----------------------------------------------------------------------
-    // 4b. publicShares read denied by the rules (#492)
-    // -----------------------------------------------------------------------
-    describe('when the rules deny the publicShares read', () => {
-        beforeEach(() => {
-            mockDoc.mockReturnValue('doc-ref');
-            mockGetDoc.mockRejectedValue(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }));
-        });
-
-        it('resolves a valid link through the Cloud Function', async () => {
-            setToken('valid_token');
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => sampleShareData });
-
-            render(<ShareView />);
-
-            expect(await screen.findByText("Smith Household's Annual Billing Summary")).toBeInTheDocument();
-            expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({
-                method: 'POST',
-                body: JSON.stringify({ token: 'valid_token' })
-            }));
-            expect(mockUpdateDoc).not.toHaveBeenCalled();
+            expect(await screen.findByText(/invalid or has been removed/)).toBeInTheDocument();
         });
 
         it('shows the revoked message and still offers a new link', async () => {
             setToken('revoked_token');
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: false,
-                json: async () => ({ error: 'This link has been revoked by the account owner.', canRequestLink: true })
-            });
+            global.fetch = vi.fn().mockResolvedValue(refusal({ error: 'This link has been revoked by the account owner.', canRequestLink: true }));
 
             render(<ShareView />);
 
@@ -343,19 +239,29 @@ describe('ShareView', () => {
     });
 
     // -----------------------------------------------------------------------
-    // 5. Network / unexpected error
+    // 4. The first load fails with nothing shown before (#676)
     // -----------------------------------------------------------------------
-    describe('when getDoc throws an error', () => {
-        it('shows "Could not connect" message', async () => {
+    describe('when the first load fails', () => {
+        beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
+
+        it.each([
+            ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+            ['the server answers 503', async () => refusal({ error: 'We can’t load this page right now. Please try again.', recoverable: true }, 503)],
+            ['the server answers 500', async () => refusal({ error: 'boom' }, 500)],
+            ['the body is not JSON', async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } })],
+            ['the response has no protocol markers', async () => ({ ok: true, status: 200, json: async () => sampleShareData })]
+        ])('shows that amounts could not be loaded, and recovers with Try again, when %s', async (_name, response) => {
             setToken('net_err');
-            mockDoc.mockReturnValue('doc-ref');
-            mockGetDoc.mockRejectedValue(new Error('Network failure'));
+            global.fetch = vi.fn().mockImplementationOnce(response).mockResolvedValue(answer(sampleShareData));
+            const user = userEvent.setup();
 
             render(<ShareView />);
 
-            await waitFor(() => {
-                expect(screen.getByText(/Could not connect/)).toBeInTheDocument();
-            });
+            expect(await screen.findByRole('heading', { name: 'Unable to load billing amounts' })).toBeInTheDocument();
+            expect(document.body.textContent).not.toContain('$');
+            await user.click(screen.getByRole('button', { name: 'Try again' }));
+            expect(await screen.findByText('$85.96 due for 2024')).toBeInTheDocument();
+            expect(JSON.parse(global.fetch.mock.calls[1][1].body)).toEqual({ token: 'net_err', fresh: true });
         });
     });
 
@@ -365,7 +271,7 @@ describe('ShareView', () => {
     describe('HouseholdBillsSection', () => {
         it('renders bill names, amounts, and totals for single member', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -391,7 +297,7 @@ describe('ShareView', () => {
 
         it('renders member name heading for single member', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -407,7 +313,7 @@ describe('ShareView', () => {
     describe('split math, column emphasis, and trust note', () => {
         it('renders the per-bill split as inline arithmetic (#351)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -421,7 +327,7 @@ describe('ShareView', () => {
 
         it('uses the singular "member" for a single-member split (#351)', async () => {
             setToken('abc123');
-            mockPublicSharesHit({
+            serve({
                 ...sampleShareData,
                 summary: {
                     ...sampleShareData.summary,
@@ -439,7 +345,7 @@ describe('ShareView', () => {
 
         it('emphasizes Share/Annual and de-emphasizes Monthly/Split columns (#351)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -462,7 +368,7 @@ describe('ShareView', () => {
 
         it('gives the "Question This" control an explicit button type (#352)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -476,7 +382,7 @@ describe('ShareView', () => {
 
         it('renders the elevated trust note with a lock icon (#353)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             const { container } = render(<ShareView />);
 
@@ -491,7 +397,7 @@ describe('ShareView', () => {
 
         it('includes the "Question This" rationale only when disputes are enabled (#353)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(); // sampleShareData scopes include disputes:create
+            serve(); // sampleShareData scopes include disputes:create
 
             render(<ShareView />);
 
@@ -503,7 +409,7 @@ describe('ShareView', () => {
 
         it('omits the "Question This" rationale when the link cannot dispute (#353)', async () => {
             setToken('abc123');
-            mockPublicSharesHit({ ...sampleShareData, scopes: ['summary:read', 'paymentMethods:read'] });
+            serve({ ...sampleShareData, scopes: ['summary:read', 'paymentMethods:read'] });
 
             render(<ShareView />);
 
@@ -521,7 +427,7 @@ describe('ShareView', () => {
     describe('Question This button', () => {
         it('shows when canDispute is true (scopes include disputes:create)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -533,7 +439,7 @@ describe('ShareView', () => {
         it('does not show when scopes lack disputes:create', async () => {
             setToken('abc123');
             const noDisputeData = { ...sampleShareData, scopes: ['disputes:read'] };
-            mockPublicSharesHit(noDisputeData);
+            serve(noDisputeData);
 
             render(<ShareView />);
 
@@ -552,7 +458,7 @@ describe('ShareView', () => {
         it('shows error styling when Submit is clicked with empty message', async () => {
             const user = userEvent.setup();
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -584,7 +490,7 @@ describe('ShareView', () => {
         it('clears error styling when user starts typing', async () => {
             const user = userEvent.setup();
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -616,10 +522,7 @@ describe('ShareView', () => {
         it('POSTs to /submitDispute with correct fields and shows success message', async () => {
             const user = userEvent.setup();
             setToken('abc123');
-            mockPublicSharesHit();
-            global.fetch = vi.fn()
-                .mockResolvedValueOnce({ ok: true, json: async () => sampleShareData }) // resolveShareToken fallback (not used when publicShares hit)
-                .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'new-dispute' }) }); // submitDispute
+            serve();
 
             render(<ShareView />);
 
@@ -668,7 +571,7 @@ describe('ShareView', () => {
         it('closes overlay when Cancel is clicked', async () => {
             const user = userEvent.setup();
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -696,7 +599,7 @@ describe('ShareView', () => {
     describe('PaymentSummarySection', () => {
         it('shows owed stat cards and progress (annual / paid / balance due)', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -715,7 +618,7 @@ describe('ShareView', () => {
 
         it('leads with the owed callout (amount due) when balanceRemaining > 0', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -731,7 +634,7 @@ describe('ShareView', () => {
                 ...sampleShareData,
                 paymentSummary: { combinedAnnualTotal: 100, combinedMonthlyTotal: 8.33, totalPaid: 100, balanceRemaining: 0 }
             };
-            mockPublicSharesHit(settledData);
+            serve(settledData);
 
             render(<ShareView />);
 
@@ -758,7 +661,7 @@ describe('ShareView', () => {
 
         it('settled: lead callout above bill cards, two stat cards, no progress (#354)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(settledData);
+            serve(settledData);
 
             render(<ShareView />);
 
@@ -785,7 +688,7 @@ describe('ShareView', () => {
 
         it('owed: renders the full bills table (not cards) (#354)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(); // owed
+            serve(); // owed
 
             render(<ShareView />);
 
@@ -798,7 +701,7 @@ describe('ShareView', () => {
 
         it('renders payment methods in full in both states — no collapse (#354)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(settledData); // settled
+            serve(settledData); // settled
 
             render(<ShareView />);
 
@@ -810,7 +713,7 @@ describe('ShareView', () => {
 
         it('does not echo an amount on the preferred method when settled (#355)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(settledData);
+            serve(settledData);
 
             render(<ShareView />);
 
@@ -820,7 +723,7 @@ describe('ShareView', () => {
 
         it('echoes the balance on the preferred method when owed (#355)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(owedPreferred);
+            serve(owedPreferred);
 
             render(<ShareView />);
 
@@ -831,7 +734,7 @@ describe('ShareView', () => {
 
         it('surfaces the amount due in the owed lead callout (#355)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(); // sampleShareData: owed 85.96, year 2024
+            serve(); // sampleShareData: owed 85.96, year 2024
 
             render(<ShareView />);
 
@@ -859,7 +762,7 @@ describe('ShareView', () => {
         it('renders a "Show payment history" entry point and expands the list on demand (#357)', async () => {
             const user = userEvent.setup();
             setToken('abc123');
-            mockPublicSharesHit(withHistory);
+            serve(withHistory);
 
             render(<ShareView />);
 
@@ -881,7 +784,7 @@ describe('ShareView', () => {
 
         it('omits the section when paymentHistory is absent (older links predate payments:read) (#357)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(); // sampleShareData has no paymentHistory
+            serve(); // sampleShareData has no paymentHistory
 
             render(<ShareView />);
 
@@ -891,7 +794,7 @@ describe('ShareView', () => {
 
         it('omits the section when paymentHistory is empty (#357)', async () => {
             setToken('abc123');
-            mockPublicSharesHit({ ...sampleShareData, paymentHistory: { payments: [], count: 0 } });
+            serve({ ...sampleShareData, paymentHistory: { payments: [], count: 0 } });
 
             render(<ShareView />);
 
@@ -920,7 +823,7 @@ describe('ShareView', () => {
                     ]
                 }]
             };
-            mockPublicSharesHit(dataWithEvidence);
+            serve(dataWithEvidence);
 
             render(<ShareView />);
 
@@ -953,10 +856,10 @@ describe('ShareView', () => {
                     ]
                 }]
             };
-            mockPublicSharesHit(dataWithEvidence);
+            serve(dataWithEvidence);
 
-            // Override fetch for evidence URL call (getDoc resolves first via publicShares hit)
-            global.fetch = vi.fn().mockResolvedValue({
+            // The page load, then the evidence URL call.
+            global.fetch = vi.fn().mockResolvedValueOnce(answer(dataWithEvidence)).mockResolvedValue({
                 ok: true,
                 json: async () => ({ url: 'https://storage.example.com/signed-url' })
             });
@@ -1001,10 +904,10 @@ describe('ShareView', () => {
                     ]
                 }]
             };
-            mockPublicSharesHit(dataWithEvidence);
+            serve(dataWithEvidence);
 
             let resolveFetch;
-            global.fetch = vi.fn().mockImplementation(() => new Promise(resolve => {
+            global.fetch = vi.fn().mockResolvedValueOnce(answer(dataWithEvidence)).mockImplementation(() => new Promise(resolve => {
                 resolveFetch = resolve;
             }));
 
@@ -1055,7 +958,7 @@ describe('ShareView', () => {
 
         it('shows Approve/Reject buttons when userReview.state is requested', async () => {
             setToken('abc123');
-            mockPublicSharesHit(makeShareDataWithRequestedReview());
+            serve(makeShareDataWithRequestedReview());
 
             render(<ShareView />);
 
@@ -1070,7 +973,7 @@ describe('ShareView', () => {
         it('clicking Approve POSTs to /submitDisputeDecision and shows approved message', async () => {
             setToken('abc123');
             const data = makeShareDataWithRequestedReview();
-            mockPublicSharesHit(data);
+            serve(data);
 
             render(<ShareView />);
 
@@ -1109,7 +1012,7 @@ describe('ShareView', () => {
                     userReview: { state: 'approved_by_user' }
                 }]
             };
-            mockPublicSharesHit(data);
+            serve(data);
 
             render(<ShareView />);
 
@@ -1132,7 +1035,7 @@ describe('ShareView', () => {
                     userReview: { state: 'rejected_by_user' }
                 }]
             };
-            mockPublicSharesHit(data);
+            serve(data);
 
             render(<ShareView />);
 
@@ -1149,7 +1052,7 @@ describe('ShareView', () => {
     describe('PaymentMethodsSection', () => {
         it('renders payment method label and handle', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1163,7 +1066,7 @@ describe('ShareView', () => {
 
         it('renders Copy button for handle', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1194,7 +1097,7 @@ describe('ShareView', () => {
                     userReview: { state: 'approved_by_user' }
                 }]
             };
-            mockPublicSharesHit(dataWithUniqueDispute);
+            serve(dataWithUniqueDispute);
 
             render(<ShareView />);
 
@@ -1225,10 +1128,7 @@ describe('ShareView', () => {
 
         it('renders the refund notice with reason and amount when refunds:read is granted', async () => {
             setToken('abc123');
-            // A refunds:read link must resolve LIVE via the Cloud Function even on a
-            // cache hit (#319 P1b): notices are dynamic and not stored in publicShares.
-            mockPublicSharesHit(refundData);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => refundData });
+            serve(refundData);
             render(<ShareView />);
 
             await waitFor(() => {
@@ -1239,13 +1139,12 @@ describe('ShareView', () => {
             // Pending notice shows the two response actions.
             expect(screen.getByRole('button', { name: /confirm receipt/i })).toBeInTheDocument();
             expect(screen.getByRole('button', { name: /not received/i })).toBeInTheDocument();
-            // The cache hit was bypassed for a live resolve (P1b regression guard).
             expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({ method: 'POST' }));
         });
 
         it('does not render the refunds section when there are no notices', async () => {
             setToken('abc123');
-            mockPublicSharesHit({ ...sampleShareData, refundNotices: [] });
+            serve({ ...sampleShareData, refundNotices: [] });
             render(<ShareView />);
             await waitFor(() => expect(screen.getByText('Payment Methods')).toBeInTheDocument());
             expect(screen.queryByText('Your Refunds')).not.toBeInTheDocument();
@@ -1253,8 +1152,7 @@ describe('ShareView', () => {
 
         it('Confirm Receipt POSTs to /submitRefundConfirmation and shows confirmation', async () => {
             setToken('abc123');
-            mockPublicSharesHit(refundData);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => refundData });
+            serve(refundData);
             render(<ShareView />);
 
             await waitFor(() => {
@@ -1279,8 +1177,7 @@ describe('ShareView', () => {
 
         it('Report Not Received POSTs outcome not_received', async () => {
             setToken('abc123');
-            mockPublicSharesHit(refundData);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => refundData });
+            serve(refundData);
             render(<ShareView />);
 
             await waitFor(() => {
@@ -1303,8 +1200,7 @@ describe('ShareView', () => {
                 ...refundData,
                 refundNotices: [{ id: 'rn2', memberId: 'member456', amount: 10, method: 'zelle', reason: 'x', confirmation: 'confirmed_by_member', createdAt: '2024-06-02' }]
             };
-            mockPublicSharesHit(confirmed);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => confirmed });
+            serve(confirmed);
             render(<ShareView />);
 
             await waitFor(() => expect(screen.getByText(/you confirmed/i)).toBeInTheDocument());
@@ -1313,8 +1209,7 @@ describe('ShareView', () => {
 
         it('shows an error message and keeps the buttons when the confirmation POST fails', async () => {
             setToken('abc123');
-            mockPublicSharesHit(refundData);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => refundData });
+            serve(refundData);
             render(<ShareView />);
 
             await waitFor(() => {
@@ -1336,9 +1231,8 @@ describe('ShareView', () => {
     describe('Loading state', () => {
         it('shows loading message initially', () => {
             setToken('abc123');
-            // Don't resolve getDoc so we stay in loading
-            mockDoc.mockReturnValue('doc-ref');
-            mockGetDoc.mockReturnValue(new Promise(() => {}));
+            // The server has not answered yet, so the page stays in loading.
+            global.fetch = vi.fn(() => new Promise(() => {}));
 
             render(<ShareView />);
 
@@ -1353,7 +1247,7 @@ describe('ShareView', () => {
         it('does not render PaymentMethods section when empty', async () => {
             setToken('abc123');
             const noPaymentMethods = { ...sampleShareData, paymentMethods: [] };
-            mockPublicSharesHit(noPaymentMethods);
+            serve(noPaymentMethods);
 
             render(<ShareView />);
 
@@ -1367,7 +1261,7 @@ describe('ShareView', () => {
         it('does not render Disputes section when empty', async () => {
             setToken('abc123');
             const noDisputes = { ...sampleShareData, disputes: [] };
-            mockPublicSharesHit(noDisputes);
+            serve(noDisputes);
 
             render(<ShareView />);
 
@@ -1385,7 +1279,7 @@ describe('ShareView', () => {
     describe('trust note', () => {
         it('renders payment disclaimer in Payment Methods section', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1401,7 +1295,7 @@ describe('ShareView', () => {
     describe('household hierarchy', () => {
         it('derives last name for page title', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1413,7 +1307,7 @@ describe('ShareView', () => {
         it('uses full name when single-word name', async () => {
             setToken('abc123');
             const singleNameData = { ...sampleShareData, memberName: 'Cher' };
-            mockPublicSharesHit(singleNameData);
+            serve(singleNameData);
 
             render(<ShareView />);
 
@@ -1424,7 +1318,7 @@ describe('ShareView', () => {
 
         it('shows single member expanded with no household total', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1443,7 +1337,7 @@ describe('ShareView', () => {
 
         it('shows household total and collapsible members for multi-member', async () => {
             setToken('abc123');
-            mockPublicSharesHit(sampleShareDataWithLinkedMembers);
+            serve(sampleShareDataWithLinkedMembers);
 
             render(<ShareView />);
 
@@ -1463,7 +1357,7 @@ describe('ShareView', () => {
         it('multi-member bills are collapsed by default', async () => {
             setToken('abc123');
             const noDisputesData = { ...sampleShareDataWithLinkedMembers, disputes: [] };
-            mockPublicSharesHit(noDisputesData);
+            serve(noDisputesData);
 
             render(<ShareView />);
 
@@ -1481,7 +1375,7 @@ describe('ShareView', () => {
             const user = userEvent.setup();
             setToken('abc123');
             const noDisputesData = { ...sampleShareDataWithLinkedMembers, disputes: [] };
-            mockPublicSharesHit(noDisputesData);
+            serve(noDisputesData);
 
             render(<ShareView />);
 
@@ -1513,7 +1407,7 @@ describe('ShareView', () => {
                     { id: 'pm2', type: 'zelle', label: 'Zelle', email: 'pay@example.com', preferred: true }
                 ]
             };
-            mockPublicSharesHit(dataWithPreferred);
+            serve(dataWithPreferred);
 
             render(<ShareView />);
 
@@ -1528,7 +1422,7 @@ describe('ShareView', () => {
 
         it('does not render preferred badge when no method is preferred', async () => {
             setToken('abc123');
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1541,17 +1435,12 @@ describe('ShareView', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Expired cache hit — falls through to CF for proper 403
+    // Expired link
     // -----------------------------------------------------------------------
-    describe('when publicShares cache hit but token is expired', () => {
-        it('falls through to Cloud Function and shows error with Request New Link button', async () => {
+    describe('when the link has expired', () => {
+        it('shows the error with Request New Link button', async () => {
             setToken('expired-token');
-            mockPublicSharesHitButExpired();
-            // CF returns 403 with canRequestLink
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: false,
-                json: async () => ({ error: 'This link has expired.', canRequestLink: true })
-            });
+            global.fetch = vi.fn().mockResolvedValue(refusal({ error: 'This link has expired.', canRequestLink: true }));
 
             render(<ShareView />);
 
@@ -1563,12 +1452,8 @@ describe('ShareView', () => {
 
         it('shows confirmation after clicking Request New Link', async () => {
             setToken('expired-token');
-            mockPublicSharesHitButExpired();
             global.fetch = vi.fn()
-                .mockResolvedValueOnce({
-                    ok: false,
-                    json: async () => ({ error: 'This link has expired.', canRequestLink: true })
-                })
+                .mockResolvedValueOnce(refusal({ error: 'This link has expired.', canRequestLink: true }))
                 .mockResolvedValueOnce({ ok: true, json: async () => ({ message: 'Request sent.' }) });
 
             const user = userEvent.setup();
@@ -1593,32 +1478,6 @@ describe('ShareView', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Legacy publicShares doc without validity fields — treated as untrusted
-    // -----------------------------------------------------------------------
-    describe('when publicShares cache hit is a legacy doc without validity fields', () => {
-        it('falls through to Cloud Function instead of trusting the cache', async () => {
-            setToken('legacy-token');
-            mockPublicSharesHitLegacy();
-            // CF returns fresh data (the legacy doc gets self-healed with validity fields)
-            global.fetch = vi.fn().mockResolvedValue({
-                ok: true,
-                json: async () => sampleShareData
-            });
-
-            render(<ShareView />);
-
-            await waitFor(() => {
-                expect(screen.getByText('Alice Smith')).toBeInTheDocument();
-            });
-
-            // Verify the CF was called (not just the cache)
-            expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({
-                method: 'POST'
-            }));
-        });
-    });
-
-    // -----------------------------------------------------------------------
     // Pending charges (deferred usage charges, #317)
     // -----------------------------------------------------------------------
     describe('Pending charges section', () => {
@@ -1637,7 +1496,7 @@ describe('ShareView', () => {
 
         it('renders the pending charges as a compact notice when usageCharges:read is present', async () => {
             setToken('abc123');
-            mockPublicSharesHit(withPendingCharges);
+            serve(withPendingCharges);
 
             render(<ShareView />);
 
@@ -1654,7 +1513,7 @@ describe('ShareView', () => {
 
         it('renders the pending-charges notice above Payment Methods (mockup placement)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(withPendingCharges);
+            serve(withPendingCharges);
 
             render(<ShareView />);
 
@@ -1667,7 +1526,7 @@ describe('ShareView', () => {
 
         it('labels the pending charges as not yet due', async () => {
             setToken('abc123');
-            mockPublicSharesHit(withPendingCharges);
+            serve(withPendingCharges);
 
             render(<ShareView />);
 
@@ -1680,7 +1539,7 @@ describe('ShareView', () => {
 
         it('states both dispositions: billed by the admin or applied next year (#338)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(withPendingCharges);
+            serve(withPendingCharges);
 
             render(<ShareView />);
 
@@ -1695,7 +1554,7 @@ describe('ShareView', () => {
         it('does not render pending charges when the scope is absent', async () => {
             setToken('abc123');
             // sampleShareData has no usageCharges:read scope and no pendingCharges
-            mockPublicSharesHit();
+            serve();
 
             render(<ShareView />);
 
@@ -1712,7 +1571,7 @@ describe('ShareView', () => {
                 scopes: ['summary:read', 'paymentMethods:read', 'usageCharges:read'],
                 pendingCharges: { count: 0, total: 0, charges: [] }
             };
-            mockPublicSharesHit(emptyPending);
+            serve(emptyPending);
 
             render(<ShareView />);
 
@@ -1745,7 +1604,7 @@ describe('ShareView', () => {
 
         it('renders a service-credit line item reconciling the bills subtotal to the reduced total (#337)', async () => {
             setToken('abc123');
-            mockPublicSharesHit(withServiceCredits);
+            serve(withServiceCredits);
 
             render(<ShareView />);
 
@@ -1763,9 +1622,9 @@ describe('ShareView', () => {
 
         it('does not expose floating-point dust as a zero not-applied row', async () => {
             setToken('abc123');
-            mockPublicSharesHit({
+            serve({
                 ...withServiceCredits,
-                summary: { ...withServiceCredits.summary, annualTotal: 300.12 },
+                summary: { ...withServiceCredits.summary, annualTotal: 300.12, bills: [{ ...withServiceCredits.summary.bills[0], annualShare: 300.12 }] },
                 serviceCredits: { items: [{ reason: 'Outage', amount: 50.1 }], total: 50.1 },
                 paymentSummary: { combinedAnnualTotal: 250.02, balanceRemaining: 250.02, totalPaid: 0 },
             });
@@ -1776,7 +1635,7 @@ describe('ShareView', () => {
 
         it('does not render the reconciliation when there are no service credits', async () => {
             setToken('abc123');
-            mockPublicSharesHit({ ...withServiceCredits, serviceCredits: undefined });
+            serve({ ...withServiceCredits, serviceCredits: undefined });
 
             render(<ShareView />);
 
@@ -1790,7 +1649,9 @@ describe('ShareView', () => {
 
 
 describe('Carried share details (#603)', () => {
-    const build = (members = carriedMembers, bills = carriedBills, records = carriedSeeds) => buildPublicShareData(members, bills, [], 1, ['summary:read'], 'synthetic-owner', { id: '2027' }, {}, records);
+    const build = (members = carriedMembers, bills = carriedBills, records = carriedSeeds, payments = []) => buildPublicMoneyPayload(
+        { familyMembers: members, bills, payments, creditAdjustments: [], owedAdjustments: records },
+        { memberId: 1, ownerId: 'synthetic-owner', year: { id: '2027', status: 'open' }, scopes: ['summary:read'], refundNotices: [] });
     // Canonical household cents on main (ADR 0010); rows are asserted against these, not summed member lines.
     const canonical = (bills = carriedBills, records = carriedSeeds) => {
         const financials = getHouseholdFinancials(carriedMembers[0], { familyMembers: carriedMembers, bills, payments: [], creditAdjustments: [], owedAdjustments: records }, { reopenedAdjustmentIds: null });
@@ -1804,7 +1665,7 @@ describe('Carried share details (#603)', () => {
     it('reconciles the Lindqvist fixture against the canonical household cents', async () => {
         const { cents } = canonical();
         expect(cents).toMatchObject({ G: 66800, O: 5500, owed: 72300 });
-        mockPublicSharesHit(build());
+        serve(build());
         render(<ShareView />);
         await screen.findByRole('region', { name: 'Carried from 2026' });
         expect(within(reconRow('Bills subtotal')).getByText(money(cents.G))).toBeVisible();
@@ -1815,7 +1676,7 @@ describe('Carried share details (#603)', () => {
 
     it('groups linked-member lines, household credit and explanatory detail once; both toggles control one panel', async () => {
         const user = userEvent.setup();
-        mockPublicSharesHit(build());
+        serve(build());
         render(<ShareView />);
         const panel = await screen.findByRole('region', { name: 'Carried from 2026' });
         expect(within(panel).getByText('Erik Lindqvist')).toBeVisible();
@@ -1846,27 +1707,13 @@ describe('Carried share details (#603)', () => {
         expect(document.body.textContent).not.toMatch(/Other adjustments|True-up|carry_opening|adjustment/);
     });
 
-    it('renders the cache and function carried payload identically', async () => {
-        const cached = build();
-        mockPublicSharesHit(cached);
-        const view = render(<ShareView />);
-        await screen.findByRole('region', { name: 'Carried from 2026' });
-        const cacheText = view.container.textContent;
-        view.unmount();
-        const resolved = { ...cached, carriedItems: cfBuildCarriedItemsForShare(carriedMembers, carriedBills, carriedSeeds, 1, [2]) };
-        mockPublicSharesMissFetchOk(resolved);
-        const fallbackView = render(<ShareView />);
-        await screen.findByRole('region', { name: 'Carried from 2026' });
-        expect(fallbackView.container.textContent).toBe(cacheText);
-    });
-
     it.each([[-100, '−$100.00', 0], [-20, '−$20.00', 4667]])('reconciles raw 100-dollar / 3 shares for a two-member household with %s incoming', async (amount, carriedText, owedCents) => {
         const members = carriedMembers;
         const bills = [{ id: 'b', name: 'Annual bill', amount: 100, billingFrequency: 'annual', members: [1, 2, 3] }];
         const records = [{ id: 'seed', kind: 'carry_opening', status: 'carried_in', memberId: 1, fromYear: '2026', amount }];
         const { cents } = canonical(bills, records);
         expect(cents).toMatchObject({ G: 6667, O: amount * 100, owed: owedCents });
-        mockPublicSharesHit(build(members, bills, records));
+        serve(build(members, bills, records));
         render(<ShareView />);
         await screen.findByText('Bills subtotal');
         // $66.67 − $100.00 + $33.33 = $0.00, and −$20 => $46.67.
@@ -1891,16 +1738,14 @@ describe('Carried share details (#603)', () => {
         expect(screen.queryByRole('region', { name: 'Carried from 2026' })).toBeNull();
     });
 
-    // Known remaining case owned by the public-writer alignment (#636, #672–#676), not #603.
-    // The bills row is the canonical G ($0.58 from raw $0.575). With +$0.01 the published total
-    // reconciles; with −$0.01 the legacy writer still publishes $0.56 where the canonical owed is
-    // $0.57, so the rows show a one-cent gap until #636 aligns the writers.
-    it.each([[0.01, '+$0.01', 59, '$0.59'], [-0.01, '−$0.01', 57, '$0.56']])('documents the half-cent case for net %s (#636)', async (amount, carriedText, owedCents, publishedTotal) => {
+    // The bills row is the canonical G ($0.58 from raw $0.575). The writers are aligned (#676), so
+    // both totals reconcile; with −$0.01 the legacy writer published $0.56, one cent short.
+    it.each([[0.01, '+$0.01', 59, '$0.59'], [-0.01, '−$0.01', 57, '$0.57']])('reconciles the half-cent case for net %s (#636)', async (amount, carriedText, owedCents, publishedTotal) => {
         const bills = [{ id: 'half', name: 'Annual bill', amount: 1.15, billingFrequency: 'annual', members: [1, 3] }];
         const records = [{ id: 'seed', kind: 'carry_opening', status: 'carried_in', memberId: 1, fromYear: '2026', amount }];
         const { cents } = canonical(bills, records);
         expect(cents).toMatchObject({ G: 58, owed: owedCents });
-        mockPublicSharesHit(build(carriedMembers, bills, records));
+        serve(build(carriedMembers, bills, records));
         render(<ShareView />);
         await screen.findByText('Bills subtotal');
         expect(within(reconRow('Bills subtotal')).getByText('$0.58')).toBeVisible();
@@ -1908,62 +1753,39 @@ describe('Carried share details (#603)', () => {
         expect(within(reconRow('Household Total')).getByText(publishedTotal)).toBeVisible();
     });
 
-    describe('payloads written before and after #688 (compatibility)', () => {
+    describe('the unused carried credit (#688)', () => {
         const bills = [{ id: 'b', amount: 60, billingFrequency: 'annual', members: [1], name: 'Annual bill' }];
         const seedRecord = { id: 'seed', kind: 'carry_opening', status: 'carried_in', memberId: 1, fromYear: '2026', amount: -132 };
         const billed = { id: 'billed', kind: 'usage_charge', status: 'billed', memberId: 1, amount: 50 };
-        // What the writer on main published for the same records: no unusedCredit, and a
-        // remainingCredit that ignores the unpaid billed charge.
-        const asWrittenBefore688 = (data) => {
-            const { unusedCredit, ...carried } = data.carriedItems;
-            return { ...data, carriedItems: { ...carried, remainingCredit: unusedCredit } };
-        };
 
-        it('never renders an old cache that overstates refundable credit: it resolves live and states the current figure', async () => {
+        it('states the refundable credit that an unpaid billed charge leaves', async () => {
             const current = build(carriedMembers, bills, [seedRecord, billed]);
             expect(current.carriedItems).toMatchObject({ unusedCredit: 72, remainingCredit: 22, notApplied: 72 });
-            const before = asWrittenBefore688(current);
-            expect(before.carriedItems).toMatchObject({ remainingCredit: 72 });
-            expect(before.carriedItems).not.toHaveProperty('unusedCredit');
-            mockPublicSharesHit(before);
-            let finishResolve;
-            global.fetch = vi.fn(() => new Promise(resolve => { finishResolve = resolve; }));
+            serve(current);
             render(<ShareView />);
-            await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({ method: 'POST' })));
-            // Nothing from the old cache is shown while the live answer is pending.
-            expect(screen.queryByText('Household Total')).toBeNull();
-            expect(screen.queryByText(/remains/)).toBeNull();
-            finishResolve({ ok: true, json: async () => current });
             await screen.findByText('Unused 2026 credit');
             expect(screen.getByText(/credit of \$132.00 covers this year; \$22.00 remains as a credit that can be refunded or carried into next year\./)).toBeVisible();
             expect(screen.queryByText(/\$72.00 remains/)).toBeNull();
         });
 
-        it('promises no refundable credit when the resolver itself still answers in the old shape, and its rows still add up', async () => {
-            const before = asWrittenBefore688(build(carriedMembers, bills, [seedRecord]));
-            mockPublicSharesHit(before);
-            global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => before });
+        it('never renders a payload in the shape from before #688, which overstates the credit', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const current = build(carriedMembers, bills, [seedRecord, billed]);
+            const { unusedCredit, ...carried } = current.carriedItems;
+            serve({ ...current, carriedItems: { ...carried, remainingCredit: unusedCredit } });
             render(<ShareView />);
-            await screen.findByText('Not applied this year');
-            expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.anything());
-            // $60.00 − $132.00 + $72.00 = $0.00, as the page loaded before #688 shows it.
-            expect(within(reconRow('Not applied this year')).getByText('+$72.00')).toBeVisible();
-            expect(within(reconRow('Household Total')).getByText('$0.00')).toBeVisible();
-            expect(screen.queryByText('Unused 2026 credit')).toBeNull();
-            expect(screen.queryByText(/remains/)).toBeNull();
-            expect(screen.queryByText(/can be refunded/)).toBeNull();
+            expect(await screen.findByRole('heading', { name: 'Unable to load billing amounts' })).toBeVisible();
+            expect(screen.queryByText(/remains|Household Total/)).toBeNull();
         });
 
-        it('renders a current cache directly, with the $72 shown once as the unused credit', async () => {
+        it('shows the $72 once, as the unused credit', async () => {
             const current = build(carriedMembers, bills, [seedRecord]);
             // notApplied stays additive, so a page loaded before #688 (bills + carried +
             // notApplied, no "Unused" row) still reaches the $0.00 total from this payload.
             expect(current.carriedItems).toMatchObject({ total: -132, notApplied: 72, unusedCredit: 72, remainingCredit: 72 });
-            mockPublicSharesHit(current);
-            global.fetch = vi.fn();
+            serve(current);
             render(<ShareView />);
             await screen.findByText('Unused 2026 credit');
-            expect(global.fetch).not.toHaveBeenCalled();
             expect(within(reconRow('Unused 2026 credit')).getByText('+$72.00')).toBeVisible();
             expect(screen.queryByText('Not applied this year')).toBeNull();
             expect(within(reconRow('Household Total')).getByText('$0.00')).toBeVisible();
@@ -1973,8 +1795,8 @@ describe('Carried share details (#603)', () => {
 
     it.each([[-20, 100, 20], [0, 100, 0]])('separates the forfeited Service Credit excess from remaining net incoming credit (%s)', async (amount, notApplied, remaining) => {
         const bills = [{ id: 'b', amount: 100, billingFrequency: 'annual', members: [1], name: 'Annual bill' }];
-        const records = [{ kind: 'carry_opening', status: 'carried_in', memberId: 1, fromYear: '2026', amount, items: [{ kind: 'usage_charge', memberId: 1, description: 'Activation fee', amount: amount === 0 ? 10 : 0 }, { kind: 'credit', memberId: null, description: 'Your household credit', amount: amount === 0 ? -10 : -20 }] }, { kind: 'service_credit', memberId: 1, amount: 200, status: 'active' }];
-        mockPublicSharesHit(build(carriedMembers, bills, records));
+        const records = [{ id: 'seed', kind: 'carry_opening', status: 'carried_in', memberId: 1, fromYear: '2026', amount, items: [...(amount === 0 ? [{ sourceId: 'fee', kind: 'usage_charge', memberId: 1, description: 'Activation fee', amount: 10 }] : []), { sourceId: 'credit', kind: 'credit', memberId: null, description: 'Your household credit', amount: amount === 0 ? -10 : -20, detail: [{ kind: 'unused', description: 'Unused 2025 credit', amount: amount === 0 ? -10 : -20 }] }] }, { id: 'sc', kind: 'service_credit', memberId: 1, amount: 200, status: 'active' }];
+        serve(build(carriedMembers, bills, records));
         render(<ShareView />);
         await screen.findByText('Not applied this year');
         expect(within(screen.getByText('Not applied this year').closest('tr')).getByText('+$' + notApplied.toFixed(2))).toBeVisible();
@@ -1995,7 +1817,7 @@ describe('Carried share details (#603)', () => {
             { id: 'sc', kind: 'service_credit', memberId: 1, status: 'active', amount: 10, reason: 'Outage' }];
         const { cents } = canonical(bills, records);
         expect(cents).toMatchObject({ G: 10000, S: 1000, O: 3000, owed: 12000 });
-        mockPublicSharesHit(build(carriedMembers, bills, records));
+        serve(build(carriedMembers, bills, records));
         const { container } = render(<ShareView />);
         expect(await screen.findByText('$120.00 due for 2027')).toBeVisible();
         expect(container.querySelector('.share-lead-sub').textContent)
@@ -2012,7 +1834,7 @@ describe('Carried share details (#603)', () => {
         const payments = [{ id: 'p', memberId: 1, amount: 5 }];
         const { cents } = canonical(bills, records);
         expect(cents).toMatchObject({ G: 10000, S: 20000, O: -2000, owed: 0 });
-        mockPublicSharesHit(buildPublicShareData(carriedMembers, bills, payments, 1, ['summary:read'], 'synthetic-owner', { id: '2027' }, {}, records));
+        serve(build(carriedMembers, bills, records, payments));
         const { container } = render(<ShareView />);
         await screen.findByText(/all settled for 2027/);
         // $100.00 − $200.00 − $20.00 + $100.00 + $20.00 = $0.00, the same terms as the rows.
@@ -2024,7 +1846,7 @@ describe('Carried share details (#603)', () => {
     });
 
     it('omits the section and controls entirely when no carry exists', async () => {
-        mockPublicSharesHit(build(carriedMembers, carriedBills, []));
+        serve(build(carriedMembers, carriedBills, []));
         render(<ShareView />);
         await screen.findByText(/Lindqvist Household/);
         expect(screen.queryByText(/Carried from/)).toBeNull();
@@ -2033,20 +1855,14 @@ describe('Carried share details (#603)', () => {
 });
 
 
-describe('Pre-itemization cached summary compatibility (#603)', () => {
+describe('Summaries from before itemized carries (#603)', () => {
     beforeEach(() => { vi.clearAllMocks(); setToken('pre603'); });
-    it.each(preCarriedShareCache.fixtures)('resolves the actual base-builder $name payload before rendering', async ({ payload, members, bills, records }) => {
+    it.each(preCarriedShareCache.fixtures)('states the carry of the base-builder $name household, which the old payload hid', async ({ payload, members, bills, records }) => {
         expect(preCarriedShareCache.sourceCommit).toBe('c810739b8bf75bc162ced3d6e85458c6ebb591d9');
         expect(payload).not.toHaveProperty('carriedItems');
-        mockPublicSharesHit(payload);
-        const resolved = { ...payload, carriedItems: cfBuildCarriedItemsForShare(members, bills, records, 1, []) };
-        let finishResolve;
-        global.fetch = vi.fn(() => new Promise(resolve => { finishResolve = resolve; }));
+        serve(buildPublicMoneyPayload({ familyMembers: members, bills, owedAdjustments: records.map((row, index) => ({ id: 'r' + index, ...row })) },
+            { memberId: 1, ownerId: 'synthetic-owner', year: { id: '2027' }, scopes: ['summary:read'], refundNotices: [] }));
         render(<ShareView />);
-        await waitFor(() => expect(global.fetch).toHaveBeenCalledWith('/resolveShareToken', expect.objectContaining({ body: JSON.stringify({ token: 'pre603' }) })));
-        expect(screen.queryByText('Household Total')).toBeNull();
-        expect(mockUpdateDoc).not.toHaveBeenCalled();
-        finishResolve({ ok: true, json: async () => resolved });
         await screen.findByText('Carried from 2026');
         expect(within(screen.getByText('Household Total').closest('tr')).getByText(payload.paymentSummary.combinedAnnualTotal === 0 ? '$0.00' : '$220.00')).toBeVisible();
         if (payload.paymentSummary.combinedAnnualTotal === 0) {
@@ -2056,31 +1872,34 @@ describe('Pre-itemization cached summary compatibility (#603)', () => {
         } else expect(screen.getByText('−$30.00')).toBeVisible();
     });
 
-    it('surfaces resolver failure instead of rendering stale summary numbers', async () => {
-        mockPublicSharesHit(preCarriedShareCache.fixtures[0].payload);
-        global.fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ error: 'This link is no longer valid.' }) });
-        render(<ShareView />);
-        expect(await screen.findByText('This link is no longer valid.')).toBeVisible();
-        expect(screen.queryByText('Household Total')).toBeNull();
+    it('never renders the old payload itself, whatever the server answers', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        for (const { payload } of preCarriedShareCache.fixtures) {
+            global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => payload });
+            const { unmount } = render(<ShareView />);
+            expect(await screen.findByRole('heading', { name: 'Unable to load billing amounts' })).toBeVisible();
+            expect(screen.queryByText('Household Total')).toBeNull();
+            unmount();
+        }
     });
 
-    it('accepts a fresh no-carry resolver result without adding a section', async () => {
+    it('accepts a household without a carry without adding a section', async () => {
         const fixture = preCarriedShareCache.fixtures[0];
-        mockPublicSharesHit(fixture.payload);
-        const resolved = buildPublicShareData(fixture.members, fixture.bills, [], 1, ['summary:read'], 'synthetic-owner', { id: '2027' }, {}, []);
-        global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => resolved });
+        serve(buildPublicMoneyPayload({ familyMembers: fixture.members, bills: fixture.bills },
+            { memberId: 1, ownerId: 'synthetic-owner', year: { id: '2027' }, scopes: ['summary:read'], refundNotices: [] }));
         render(<ShareView />);
         expect(await screen.findByText('$300.00 due for 2027')).toBeVisible();
         expect(screen.queryByText(/Carried from/)).toBeNull();
         expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps links without summary scope on the cache path', async () => {
-        mockPublicSharesHit({ ...preCarriedShareCache.fixtures[0].payload, scopes: ['paymentMethods:read'] });
-        global.fetch = vi.fn();
+    it('asks the server for links without summary scope too, and states no amounts for them', async () => {
+        const fixture = preCarriedShareCache.fixtures[0];
+        serve(buildPublicMoneyPayload({ familyMembers: fixture.members, bills: fixture.bills },
+            { memberId: 1, ownerId: 'synthetic-owner', year: { id: '2027' }, scopes: ['paymentMethods:read'], refundNotices: [] }));
         render(<ShareView />);
         await screen.findByText(/Member Household/);
-        expect(global.fetch).not.toHaveBeenCalled();
-        expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).not.toContain('$');
     });
 });

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import * as api from '@/lib/household-money.js';
 import { PUBLIC_MONEY, admitPublicShare } from '@/lib/public-money-protocol.js';
 import { sanitizeImageSrc } from '@/lib/formatting.js';
-import { buildPublicShareData } from '@/lib/share.js';
 import vectors from '../../public-money-vectors.cjs';
 
 vectors(api, { describe, it, assert });
@@ -31,10 +30,19 @@ describe('the page check on serialized payloads (#673)', () => {
         }
     });
 
-    it("leaves today's client writer unmarked", () => {
-        const { familyMembers, bills, payments, owedAdjustments, creditAdjustments } = full.source;
-        const legacy = buildPublicShareData(familyMembers, bills.slice(0, 2), payments, 1, full.context.scopes, 'owner1', full.context.year, {}, owedAdjustments, creditAdjustments);
-        ['moneyProjectionVersion', 'financialState'].forEach(key => expect(legacy).not.toHaveProperty(key));
-        ['usageChargesBilled', 'totalOwed', 'paymentsReceived', 'refundsAndCarryForwards'].forEach(key => expect(legacy.paymentSummary).not.toHaveProperty(key));
+    it('drops every uploaded logo once the repeated ones would outgrow the stored document, and no amount', () => {
+        const logo = size => 'data:image/png;base64,' + 'A'.repeat(size);
+        // Each of these three bills is on two people's lines, so the document holds each logo twice.
+        const withLogos = size => ({ context: full.context, source: { familyMembers: [{ id: 1, name: 'Ada', linkedMembers: [2] }, { id: 2, name: 'Kenji', linkedMembers: [] }],
+            bills: ['a', 'b', 'c'].map(id => ({ id, name: id, amount: 10, billingFrequency: 'annual', members: [1, 2], logo: logo(size) })) } });
+        const at = size => response(withLogos(size - 'data:image/png;base64,'.length));
+        const lines = payload => [payload.summary, ...payload.linkedMembers].flatMap(person => person.bills);
+        const kept = at(Math.floor(600000 / 6));
+        const dropped = at(Math.floor(600000 / 6) + 1);
+        expect(lines(kept).every(line => line.logo.length > 1000)).toBe(true);
+        expect(lines(dropped).every(line => line.logo === '')).toBe(true);
+        lines(kept).forEach(line => { line.logo = ''; });
+        expect(dropped).toEqual(kept);
+        expect(JSON.stringify(at(900000)).length).toBeLessThan(700000);
     });
 });
