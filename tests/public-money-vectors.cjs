@@ -84,6 +84,8 @@ const unavailable = [
     ...['bills', 'payments', 'creditAdjustments', 'owedAdjustments'].flatMap(field => [null, {}, '', 0, false]
         .map(value => [field + ' stored as ' + JSON.stringify(value), { [field]: value }])),
     ...['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments'].map(field => ['an empty record in ' + field, { [field]: [...state()[field], null] }]),
+    // The authority would skip these, and the page would show amounts without them.
+    ...['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments'].map(field => ['a date as a record in ' + field, { [field]: [...state()[field], new Date(0)] }]),
     ['bill members that are not a list', { bills: [{ ...bill(100), members: '1' }] }],
     ['linked members that are not a list', { familyMembers: people({ 0: 2 }) }],
     ['notices that are not loaded', {}, { refundNotices: undefined }],

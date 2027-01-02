@@ -734,7 +734,7 @@ const withMissingLists = source => ({ ...source,
     ...Object.fromEntries(SOURCE_ARRAYS.filter(field => source?.[field] === undefined).map(field => [field, []])) });
 /** All five arrays, holding records: the authority skips a malformed record, which a public page must not. */
 const isCompleteSource = source => SOURCE_ARRAYS
-    .every(field => Array.isArray(source[field]) && source[field].every(row => row && typeof row === 'object'))
+    .every(field => Array.isArray(source[field]) && source[field].every(row => row && isPlainObject(row)))
     && [...source.familyMembers.map(row => row.linkedMembers), ...source.bills.map(row => row.members)].every(ids => ids == null || Array.isArray(ids));
 
 /** Public text only: a stray nested value must never reach the page or withhold a household's money. */
