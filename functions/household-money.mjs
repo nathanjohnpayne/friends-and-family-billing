@@ -724,8 +724,9 @@ function reopeningContext(status, refundNotices) {
     return status === 'open' || status === 'settling' ? reopenedCreditAdjustmentIds(refundNotices) : undefined;
 }
 
+const SOURCE_ARRAYS = ['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments'];
 /** All five arrays, holding records: the authority reads a missing array as empty, which a public page must not. */
-const isCompleteSource = source => ['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments']
+const isCompleteSource = source => SOURCE_ARRAYS
     .every(field => Array.isArray(source[field]) && source[field].every(row => row && typeof row === 'object'))
     && [...source.familyMembers.map(row => row.linkedMembers), ...source.bills.map(row => row.members)].every(ids => ids == null || Array.isArray(ids));
 
@@ -759,13 +760,18 @@ function publicMemberSummary(bills, member) {
     return { name: text(member.name), memberId: member.id, monthlyTotal: money(monthly(total)), annualTotal: money(total), bills: lines };
 }
 
-/** Enabled methods with a fixed set of fields. A QR image stays in publicQrCodes. */
-function publicPaymentMethods(methods) {
-    return (Array.isArray(methods) ? methods : []).filter(method => method?.enabled).map(method => ({
+/**
+ * `{ paymentMethods }` for the scopes that grant them, else `{}`: the enabled methods with a
+ * fixed set of fields. A QR image stays in publicQrCodes. Never use it while money is unavailable.
+ */
+export function publicPaymentMethods(methods, scopes) {
+    // #672 accepts payment methods under either of these scopes.
+    if (!scopes.includes('paymentMethods:read') && !scopes.includes('paymentLinks:read')) return {};
+    return { paymentMethods: (Array.isArray(methods) ? methods : []).filter(method => method?.enabled).map(method => ({
         id: Number.isFinite(method.id) ? method.id : text(method.id), enabled: true, preferred: Boolean(method.preferred),
         hasQrCode: Boolean(method.qrCode || method.hasQrCode),
         ...Object.fromEntries(['type', 'label', 'name', 'email', 'phone', 'address', 'handle', 'url', 'instructions']
-            .map(field => [field, text(method[field])])) }));
+            .map(field => [field, text(method[field])])) })) };
 }
 
 /**
@@ -818,10 +824,7 @@ function publicSections(source, member, projection, reopened, granted, paymentMe
                 remainingCredit: money(Math.min(U, credit)), unusedCredit: money(U), total: money(O), items };
         }
     }
-    // #672 accepts payment methods under either of these scopes.
-    if (granted.includes('paymentMethods:read') || granted.includes('paymentLinks:read')) {
-        sections.paymentMethods = publicPaymentMethods(paymentMethods);
-    }
+    Object.assign(sections, publicPaymentMethods(paymentMethods, granted));
     if (granted.includes('usageCharges:read')) {
         // The token member's own charges only (ADR 0005), from the household's allocated rows.
         let running = 0;
@@ -888,7 +891,7 @@ export function buildPublicMoneyPayload(source, { memberId, ownerId, year, scope
 }
 
 /** ADR 0010 § Public cache admission protocol: part of every digest, so a protocol change invalidates it. */
-const ADMISSION_PROTOCOL = 'share-cache-admission/v1';
+export const ADMISSION_PROTOCOL = 'share-cache-admission/v1';
 /** The only envelope fields outside the digest. Changing this list needs an owner decision. */
 const DIGEST_EXCLUSIONS = ['accessCount', 'lastAccessedAt', 'paymentMethods', 'updatedAt'];
 const DIGEST_FIELDS = ['billingYearId', 'carriedItems', 'disputes', 'expiresAt', 'financialState', 'linkedMembers', 'memberId',
@@ -906,6 +909,12 @@ function instant(value) {
     return typeof value?.toDate === 'function' ? { seconds: value.seconds, nanoseconds: value.nanoseconds } : null;
 }
 
+/** An object literal or a Firestore map, from any realm; not a class instance. Never call it with null. */
+function isPlainObject(value) {
+    const prototype = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+    return prototype === null || (prototype !== undefined && Object.getPrototypeOf(prototype) === null);
+}
+
 /** Canonical text of one value: sorted keys, kept array order, numbers as JSON prints them. */
 function canonical(value) {
     if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return JSON.stringify(value);
@@ -915,9 +924,7 @@ function canonical(value) {
         if (!Number.isSafeInteger(time.seconds) || !Number.isSafeInteger(time.nanoseconds)) invalidEnvelope('Invalid time in the public envelope');
         return 'time(' + time.seconds + ',' + time.nanoseconds + ')';
     }
-    const prototype = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
-    const isPlain = prototype === null || (prototype !== undefined && Object.getPrototypeOf(prototype) === null);
-    if (!isPlain) invalidEnvelope('Unsupported value in the public envelope');
+    if (!isPlainObject(value)) invalidEnvelope('Unsupported value in the public envelope');
     return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 }
 
@@ -938,4 +945,39 @@ export function publicMoneyDigestInput(envelope) {
         const value = key === 'scopes' && Array.isArray(envelope.scopes) ? [...envelope.scopes].sort() : envelope[key];
         return key + '=' + canonical(value);
     })].join('\n');
+}
+
+/**
+ * Typed text of one raw source value. Unlike `canonical` it accepts malformed money, because
+ * the authority must judge it, and it never gives two different values the same text.
+ */
+function typed(value) {
+    if (typeof value === 'string') return JSON.stringify(value);
+    if (Object.is(value, -0)) return '-0';
+    if (value === null || ['undefined', 'boolean', 'number'].includes(typeof value)) return String(value);
+    if (Array.isArray(value)) return '[' + Array.from(value, (item, index) => (index in value ? typed(item) : 'hole')).join(',') + ']';
+    if (Object.prototype.toString.call(value) === '[object Date]') return 'date(' + value.getTime() + ')';
+    if (typeof value.toDate === 'function') return 'timestamp(' + typed(value.seconds) + ',' + typed(value.nanoseconds) + ')';
+    if (!isPlainObject(value)) throw new MoneyIntegrityError('INVALID_SOURCE', 'Unsupported value in the year source');
+    return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + typed(value[key])).join(',') + '}';
+}
+
+/**
+ * The exact text to hash (UTF-8, SHA-256) as the private source digest: everything that
+ * can change buildPublicMoneyPayload's result, except the two things an admission always
+ * reads live, which are payment methods and history.
+ *
+ * It holds the five arrays whole, so it has no list of fields that could miss one the authority
+ * reads, and it never decides whether a value is valid. Refund Notices count only through the
+ * credits they reopen, in every year status; their text and method do not.
+ * Takes buildPublicMoneyPayload's arguments, plus the live token's `expiresAt`. A value that
+ * has no safe text throws instead of being left out. The result belongs to the server; never
+ * publish or log it.
+ */
+export function publicMoneySourceInput(source, { memberId, ownerId, year, scopes, expiresAt, refundNotices }) {
+    const pick = (record, fields) => Object.fromEntries(fields.filter(field => Object.hasOwn(record, field)).map(field => [field, record[field]]));
+    return [ADMISSION_PROTOCOL, 'source', typed({ source: pick(source, SOURCE_ARRAYS), year: pick(year, ['id', 'label', 'status']),
+        memberId, ownerId, expiresAt, scopes: Array.isArray(scopes) ? [...scopes].sort() : scopes,
+        // A Set has no order of its own; a failed notice read differs from an empty one.
+        reopened: Array.isArray(refundNotices) ? Array.from(reopenedCreditAdjustmentIds(refundNotices), typed).sort() : undefined })].join('\n');
 }

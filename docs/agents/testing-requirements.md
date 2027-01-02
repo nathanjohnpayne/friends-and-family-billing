@@ -38,6 +38,8 @@ npm run test:rules     # boots the Firestore emulator via firebase emulators:exe
 
 It needs a Java 25+ runtime (`scripts/test-rules.sh` probes Homebrew's keg-only `openjdk@25` on macOS) and the Firebase CLI (uses `firebase` on PATH, otherwise a pinned `firebase-tools` via npx). CI runs it in `.github/workflows/test.yml`. Every rules change needs a deny case for the forbidden access and an allow case for the legitimate client flow.
 
+The same run covers share admission (`tests/rules/share-admission.test.js`, #675): `admitShareVisit` from `functions/index.js` through the real Admin SDK transaction, because locks, retries and query reads cannot be proved against a mock. It needs the Functions dependencies installed.
+
 ## Mocking policy
 
 - **Firebase SDK modules** (`firebase/firestore`, `firebase/storage`, `firebase/auth`) are mocked at the module boundary via `vi.mock()` in test setup. This is the correct layer for unit tests.

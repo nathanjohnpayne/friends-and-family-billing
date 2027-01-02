@@ -1543,13 +1543,14 @@ require('./public-money-vectors.cjs')(require('../functions/household-money.js')
 // sole argument of `.collection(...)`, and the chain may continue only with
 // `.doc(id).collection(...)` (a subcollection such as disputes) or a plain
 // read, `.doc(id).get()` or `.get()`. A read must be bound in its own
-// statement (`const snap = await <chain>.get();`), and the snapshot may then
-// be used only through read-only accessors: `exists`, `id`, `data()` and
+// statement (`const snap = await <chain>.get();`, or for one document inside a
+// transaction `const snap = await tx.get(<chain>.doc(id));`, which share
+// admission needs, #675), and the snapshot may then be used only through read-only accessors: `exists`, `id`, `data()` and
 // `get("field")` for a document; `empty`, `size` and
 // `docs.map((d) => d.data())` for a collection. So a write through a
 // snapshot's `ref` (`snap.ref.set(...)`, `d.ref.delete()`), a snapshot passed
-// elsewhere, a year DocumentReference held in a variable or passed to
-// tx.get/tx.set/batch, a query, a path string containing billingYears, a
+// elsewhere, a year DocumentReference held in a variable or passed to anything
+// but that one tx.get form (tx.set, tx.update, batch), a query, a path string containing billingYears, a
 // constant holding the name, collectionGroup('billingYears'), recursiveDelete
 // and `.parent` (which climbs from a subcollection to the year document) are
 // all reported. A new reader shape means extending this guard on purpose.
@@ -1563,6 +1564,8 @@ const YEAR_DOCUMENT_SNAPSHOT_USES = [/^\.exists\b/, /^\.id\b/, /^\.data\(\s*\)/,
 const YEAR_COLLECTION_SNAPSHOT_USES = [/^\.empty\b/, /^\.size\b/, /^\.docs\.map\(\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\1\.data\(\s*\)\s*\)/];
 // `const <name> = await <root>...` up to the `.collection(` that names billingYears.
 const READ_BINDING = /(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?[A-Za-z_$][\w$]*[^;{}=]*\.collection\(\s*$/;
+// The one transaction read: nothing but `tx.get(` and the document's own path around it.
+const TRANSACTION_READ = /=\s*await\s+tx\.get\(\s*[A-Za-z_$][\w$]*(?:\s*\.(?:collection|doc)\([^()]*\))*\s*\.collection\(\s*$/;
 
 function listFunctionSources(dir = FUNCTIONS_DIR) {
     const files = [];
@@ -1660,7 +1663,8 @@ function scanYearDocumentWrites(src) {
             }
             isDocument = true;
         }
-        if (i === -1 || !/^\.get\(\s*\)\s*;/.test(code.slice(i))) {
+        const isTransactionRead = isDocument && i !== -1 && /^\)\s*;/.test(code.slice(i)) && TRANSACTION_READ.test(head);
+        if (!isTransactionRead && (i === -1 || !/^\.get\(\s*\)\s*;/.test(code.slice(i)))) {
             report(at, isDocument
                 ? 'year DocumentReference not consumed by .get() or .collection()'
                 : 'billingYears CollectionReference not consumed by a plain .get()');
@@ -1719,7 +1723,14 @@ describe('functions/ never writes a billing-year document (#615)', () => {
         'a collection snapshot iterated with forEach': `const yearsSnap = await ${YEARS}.get();\nyearsSnap.forEach((d) => batch.delete(d.ref));`,
         'a snapshot passed elsewhere': `const snap = await ${YEARS}.doc(yearId).get();\nawait rewrite(snap);`,
         'an unbound read': `return ${YEARS}.doc(yearId).get().then((s) => s.ref.update({ rev: 2 }));`,
-        'a transaction read': `const snap = await tx.get(${YEARS}.doc(yearId));`,
+        'a write through a transaction-read ref': `const snap = await tx.get(${YEARS}.doc(yearId));\ntx.update(snap.ref, { rev: 2 });`,
+        'a transaction-read snapshot passed elsewhere': `const snap = await tx.get(${YEARS}.doc(yearId));\nrewrite(tx, snap);`,
+        'an unawaited transaction read': `const pending = tx.get(${YEARS}.doc(yearId));`,
+        'an unbound transaction read': `return tx.get(${YEARS}.doc(yearId));`,
+        'a transaction read inside another call': `const snap = await rewrite(tx.get(${YEARS}.doc(yearId)));`,
+        'a transaction read beside another reference': `const snap = await tx.get(${YEARS}.doc(yearId), other);`,
+        'a transaction read of the whole collection': `const snap = await tx.get(${YEARS});`,
+        'an awaited transaction update': `const snap = await tx.update(${YEARS}.doc(yearId));`,
         'a query': `const open = await ${YEARS}.where("status", "==", "open").get();`,
         'a write through a snapshot after a shadowing declaration': `const snap = await ${YEARS}.doc(yearId).get();\n{ const snap = other; }\nawait snap.ref.set(data);`,
         'a climb through .parent':`const yearRef = ${YEARS}.doc(yearId).collection("disputes").parent;\nawait yearRef.delete();`,
@@ -1733,6 +1744,7 @@ describe('functions/ never writes a billing-year document (#615)', () => {
     const allowed = {
         'a document read': 'const snap = await db\n  .collection("users")\n  .doc(ownerId)\n  .collection("billingYears")\n  .doc(tokenData.billingYearId)\n  .get();\nif (!snap.exists) return null;\nconst members = snap.data().familyMembers || [];',
         'a disputes subcollection write': `await ${YEARS}.doc(yearId).collection("disputes").doc(id).set({ status: "open" });`,
+        'a transaction read': `const snap = await tx.get(${YEARS}.doc(tokenData.billingYearId));\nif (!snap.exists) return null;\nconst members = snap.data().familyMembers || [];`,
         'a collection read': `const yearsSnap = await ${YEARS}.get();\nconst years = yearsSnap.docs.map((d) => d.data());\nif (yearsSnap.empty) return;`,
         'an identifier named billingYears': 'function f(ownEmail, billingYears) { for (const y of billingYears || []) {} }',
         'a comment naming the path': '// never writes users/<uid>/billingYears/<yearId>\n/* nor "billingYears" here */ const x = 1;',
@@ -1868,6 +1880,178 @@ describe('client and Functions agree on the carried-credit formula (#688)', () =
             if (live.remainingCredit > 0) remaining++;
         }
         assert.ok(remaining > 40, String(remaining));
+    });
+});
+
+// ──────────────── Share admission (#675) ───────────────────────
+//
+// The pure half: what the private source digest covers. The transaction is tested against
+// the emulator in tests/rules/share-admission.test.js.
+
+describe('publicMoneySourceInput covers whatever can change a public payload (#675)', () => {
+    const api = require('../functions/household-money.js');
+    const { publicMoneySourceInput: fingerprint, buildPublicMoneyPayload: build } = api;
+    const SCOPES = ['summary:read', 'paymentMethods:read', 'usageCharges:read', 'payments:read'];
+    const notice = (creditAdjustmentId, extra = {}) => ({ id: 'n-' + creditAdjustmentId, kind: 'refund_notice', memberId: 1, creditAdjustmentId, confirmation: 'not_received', resolution: null, ...extra });
+    const year = { id: '2026', label: '2026', status: 'open' };
+    const context = (overrides = {}) => ({ memberId: 1, ownerId: 'owner', year, scopes: SCOPES, expiresAt: null, refundNotices: [], paymentMethods: [], ...overrides });
+    const source = (overrides = {}) => ({ familyMembers: [{ id: 1, name: 'Ada', linkedMembers: [2] }, { id: 2, name: 'Kenji' }], bills: [{ id: 'b', name: 'Internet', amount: 100, members: [1, 2] }],
+        payments: [{ id: 'p', memberId: 1, amount: 5, receivedAt: '2026-02-01' }], creditAdjustments: [{ id: 'r', memberId: 1, amount: 5, status: 'recorded' }], owedAdjustments: [], ...overrides });
+
+    it('gives every pair of different raw values different text, in any field', () => {
+        const at = new Date(1798761600123);
+        const time = Timestamp.fromDate(at);
+        const values = [undefined, null, NaN, Infinity, -Infinity, 0, -0, 5, 5.000000000000001, '5', '', '0', '-0', 'null', 'undefined', 'NaN', 'hole', true, false, 'true',
+            [], {}, [5], ['5'], [[5]], [5, 5], ['5,5'], [undefined], [null], new Array(1), { a: 5 }, { a: '5' }, { a: undefined }, { b: 5 }, { a: 5, b: 5 }, { 'a":5,"b': 5 },
+            at, time, new Date(NaN), at.toISOString(), at.getTime(), { seconds: time.seconds, nanoseconds: time.nanoseconds }, new Timestamp(time.seconds, time.nanoseconds + 1),
+            '\ud800', '\\ud800', '\ufffd', 'é', 'e\u0301'];
+        const places = [(value) => source({ payments: [{ id: 'p', memberId: 1, amount: value }] }), (value) => source({ bills: [{ id: 'b', amount: 1, members: [1, value] }] }), (value) => source({ owedAdjustments: value })];
+        for (const place of places) {
+            // Hashed as UTF-8, so the text must stay distinct as bytes.
+            const seen = new Map(values.map((value, index) => [Buffer.from(fingerprint(place(value), context())).toString('hex'), index]));
+            assert.equal(seen.size, values.length);
+        }
+        const { payments: _payments, ...missing } = source();
+        assert.notEqual(fingerprint(missing, context()), fingerprint(source({ payments: undefined }), context()));
+    });
+
+    it('throws for a value that has no safe text, and never leaves it out', () => {
+        class Row { constructor() { this.amount = 5; } }
+        for (const value of [5n, () => 5, Symbol('5'), new Map([['a', 5]]), new Row(), Buffer.from('5')]) {
+            assert.throws(() => fingerprint(source({ payments: [{ id: 'p', memberId: 1, amount: 5, note: value }] }), context()), { code: 'INVALID_SOURCE' });
+        }
+    });
+
+    it('ignores key order, payment methods, settings and notice text, and sees every change of eligibility', () => {
+        const refundNotices = [notice('r'), { ...notice('other'), confirmation: 'confirmed_by_member' }];
+        const base = fingerprint(source(), context({ refundNotices }));
+        const reordered = source({ payments: [{ receivedAt: '2026-02-01', amount: 5, memberId: 1, id: 'p' }], settings: { emailMessage: 'Hi' }, billingEvents: [1], rev: 9 });
+        for (const same of [
+            fingerprint(reordered, context({ refundNotices, paymentMethods: [{ id: 1, enabled: true }] })),
+            fingerprint(source(), context({ refundNotices: [...refundNotices].reverse(), scopes: [...SCOPES].reverse() })),
+            fingerprint(source(), context({ refundNotices: refundNotices.map((row) => ({ ...row, amount: 9, method: 'cash', reason: 'Edited' })) })),
+            fingerprint(source(), context({ refundNotices: [...refundNotices, { kind: 'charge_notice', confirmation: 'not_received', creditAdjustmentId: 'x' }, { memberId: 1, message: 'Why?' }] })),
+        ]) assert.equal(same, base);
+        for (const changed of [
+            { refundNotices: [] },
+            { refundNotices: undefined },
+            { refundNotices: [notice('r', { resolution: { type: 'dismissed' } })] },
+            { refundNotices: [notice('r'), notice('other')] },
+            ...['settling', 'closed', 'archived', undefined].map((status) => ({ refundNotices, year: { ...year, status } })),
+            { refundNotices, year: { ...year, label: 'Household' } },
+            { refundNotices, year: { ...year, id: '2025' } },
+            { refundNotices, memberId: '1' },
+            { refundNotices, ownerId: 'other' },
+            { refundNotices, scopes: ['summary:read'] },
+            { refundNotices, expiresAt: Timestamp.fromMillis(1798761600123) },
+        ]) assert.notEqual(fingerprint(source(), context(changed)), base, JSON.stringify(changed));
+        // A failed notice read is not an empty list, and a report stays covered in a closed year.
+        assert.notEqual(fingerprint(source(), context({ refundNotices: undefined })), fingerprint(source(), context()));
+        const closed = { year: { ...year, status: 'closed' } };
+        assert.notEqual(fingerprint(source(), context({ ...closed, refundNotices })), fingerprint(source(), context(closed)));
+    });
+
+    it('never gives two cases of the shared household vectors with different results one digest', () => {
+        const seen = new Map();
+        const codes = new Set();
+        let sources = 0;
+        const project = (raw, member, options) => {
+            const result = api.projectHouseholdMoney(raw, member, options);
+            // The public page projects a member of the source and has no private detail groups.
+            if (options?.detailGroups?.length || !raw.familyMembers?.includes(member)) return result;
+            (result.holds || []).forEach((hold) => codes.add(hold.code));
+            const reopened = [...(options?.reopenedAdjustmentIds || [])];
+            const text = fingerprint(raw, context({ memberId: member.id, year: { ...year, status: options?.reopenedAdjustmentIds ? 'open' : 'closed' }, refundNotices: reopened.map((id) => notice(id)) }));
+            assert.equal(fingerprint(structuredClone(raw), context({ memberId: member.id, year: { ...year, status: options?.reopenedAdjustmentIds ? 'open' : 'closed' }, refundNotices: reopened.map((id) => notice(id)) })), text);
+            const digest = crypto.createHash('sha256').update(text).digest('hex');
+            const outcome = JSON.stringify(result);
+            assert.equal(seen.get(digest) ?? outcome, outcome);
+            seen.set(digest, outcome);
+            sources++;
+            return result;
+        };
+        const run = (_name, body) => body();
+        require('./household-money-vectors.cjs')({ ...api, projectHouseholdMoney: project }, { describe: run, it: run, assert });
+        assert.ok(sources > 5000 && seen.size > 4000, sources + ' sources, ' + seen.size + ' digests');
+        // Every hold that one household's source can cause.
+        for (const code of ['INVALID_NUMBER', 'INVALID_DOMAIN', 'INVALID_ID', 'DUPLICATE_ID', 'INVALID_REVERSAL', 'INVALID_PROVENANCE', 'PARENT_MISMATCH', 'INFEASIBLE_TARGET', 'UNSAFE_CENTS']) {
+            assert.ok(codes.has(code), code + ' is missing from ' + [...codes]);
+        }
+    });
+
+    it('separates every shared public payload case', () => {
+        const { cases } = require('./public-money-vectors.cjs');
+        const seen = new Map();
+        for (const { name, source: raw, context: given } of [...cases.available, ...cases.unavailable]) {
+            const { refundNotices: _notices, disputes: _disputes, paymentMethods: _methods, ...money } = build(raw, given);
+            const text = fingerprint(raw, { expiresAt: null, ...given });
+            const outcome = JSON.stringify(money);
+            assert.equal(seen.get(text) ?? outcome, outcome, name);
+            seen.set(text, outcome);
+        }
+        assert.ok(seen.size > 40, String(seen.size));
+    });
+
+    it('property: an edit anywhere in the year that changes the payload also changes the digest', () => {
+        let seed = 0x675;
+        const next = (limit) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % limit; };
+        const ids = [1, 2, '1', 'a', 'b', 'c'];
+        const replacements = [undefined, null, NaN, 0, -0, 1, 2, 5, 12.5, 0.005, '5', '', 'x', true, [], {}, [1], 'active', 'deferred', 'billed', 'cancelled', 'voided', 'annual', 'reversal', 'credit'];
+        const pick = (list) => list[next(list.length)];
+        const makeYear = () => source({
+            familyMembers: [{ id: 1, name: 'Ada', linkedMembers: next(2) ? [2] : [] }, { id: 2, name: 'Kenji', linkedMembers: [] }, { id: 3, name: 'Other', linkedMembers: [] }],
+            bills: ['a', 'b'].map((id) => ({ id, name: 'Bill ' + id, logo: '', website: 'https://example.com', amount: next(9000) / 100, billingFrequency: pick(['annual', 'monthly']), members: pick([[1], [1, 2], [1, 2, 3], [3]]) })),
+            payments: [{ id: 'p1', memberId: 1, amount: next(9000) / 100, method: 'cash', receivedAt: '2026-02-01' }, { id: 'p2', memberId: 2, amount: 3, reversed: true }, { id: 'p3', memberId: 2, amount: -3, type: 'reversal', reversesPaymentId: 'p2' }],
+            creditAdjustments: [{ id: 'r1', memberId: 1, amount: 2, status: 'recorded' }, { id: 'r2', memberId: 2, amount: 1, status: 'cancelled' }],
+            owedAdjustments: [{ id: 's', memberId: 1, billId: 'a', kind: 'service_credit', status: 'active', amount: 1, reason: 'Outage' }, { id: 'd', memberId: 1, kind: 'usage_charge', status: 'deferred', amount: 4, description: 'Calls', incurredDate: '2026-03-01' },
+                { id: 'u', memberId: 2, kind: 'usage_charge', status: 'billed', amount: 6 }, { id: 'o', memberId: 1, kind: 'carry_opening', status: 'carried_in', fromYear: '2025', amount: -7,
+                    items: [{ sourceId: 'i', kind: 'credit', amount: -7, memberId: 1, billName: 'Old', description: 'Credit', detail: [{ kind: 'unused', amount: -7, basis: 'x', description: 'Unused' }] }] }] });
+        /** Every object and array in the year: each is a place where one key can change. */
+        const containers = (value) => (value && typeof value === 'object' ? [value, ...Object.values(value).flatMap(containers)] : []);
+        const show = (raw, given) => {
+            const { paymentMethods: _methods, ...money } = build(raw, given) || {};
+            return money;
+        };
+        // JSON would hide -0, undefined and NaN, so compare the payloads as values.
+        const differs = (a, b) => { try { assert.deepStrictEqual(a, b); return false; } catch { return true; } };
+        const seen = { payload: 0, sameDigest: 0, available: 0 };
+        for (let run = 0; run < 6000; run++) {
+            const before = { year: makeYear(), context: context({ year: { ...year }, refundNotices: [notice('r1', { confirmation: pick(['pending', 'not_received']) })] }) };
+            const after = structuredClone(before);
+            const place = pick([...containers(after.year), after.context.year, ...containers(after.context.refundNotices)]);
+            const key = pick([...Object.keys(place), 'extra']);
+            // Firestore has no array holes, so an array loses the whole row.
+            if (next(6) === 0) { if (Array.isArray(place)) place.splice(Number(key) || 0, 1); else delete place[key]; }
+            else place[key] = pick([...replacements, ...ids]);
+            const then = show(before.year, before.context);
+            const now = show(after.year, after.context);
+            const same = fingerprint(before.year, before.context) === fingerprint(after.year, after.context);
+            if (now.financialState === 'available') seen.available++;
+            if (same) seen.sameDigest++;
+            if (!differs(then, now)) continue;
+            seen.payload++;
+            assert.equal(same, false, 'run ' + run + ': ' + key);
+        }
+        assert.ok(seen.payload > 2000 && seen.sameDigest > 100 && seen.available > 1000, JSON.stringify(seen));
+    });
+});
+
+describe('share admission is inactive until #676', () => {
+    it('is exported for tests only, and no handler calls it', () => {
+        const code = stripComments(fs.readFileSync(path.join(FUNCTIONS_DIR, 'index.js'), 'utf8'));
+        assert.equal(typeof _testHelpers.admitShareVisit, 'function');
+        assert.deepEqual(code.match(/.*\badmitShareVisit\b.*/g), ['async function admitShareVisit(hash, { fresh = false } = {}) {', '  admitShareVisit,']);
+        for (const file of listFunctionSources()) {
+            if (path.basename(file) !== 'index.js') assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /admitShareVisit|shareCacheAdmissions/);
+        }
+    });
+
+    it('leaves resolveShareToken without a certificate, a version marker or a transaction', async (t) => {
+        const backend = shareBackend(t);
+        t.mock.method(getFirestore(), 'runTransaction', () => assert.fail('resolveShareToken must not start a transaction'));
+        const result = await backend.post(resolveShareToken, { token: RAW_TOKEN });
+        assert.equal(result.status, 200);
+        for (const key of ['moneyProjectionVersion', 'financialState']) assert.equal(key in result.body, false);
     });
 });
 

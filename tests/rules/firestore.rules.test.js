@@ -507,6 +507,24 @@ describe('server-only collections', () => {
         await assertFails(setDoc(doc(asUser(ALICE), 'mailRateLimits', ALICE), { windowStartMs: 1, count: 0 }));
     });
 
+    // #675: the certificates exist only for the Admin SDK. No rule names the collection, so
+    // this proves the default denial; the owner signed in here owns the link.
+    for (const [caller, database] of [['the signed-in owner', () => asUser(ALICE)], ['a signed-out visitor', asGuest]]) {
+        it(`denies ${caller} every operation on shareCacheAdmissions`, async () => {
+            const certificate = { protocol: 'share-cache-admission/v1', ownerId: ALICE, billingYearId: '2026', memberId: 1, sourceDigest: 'a', payloadDigest: 'b', projectedAt: Timestamp.now() };
+            await seed(`shareTokens/${TOKEN}`, tokenDoc(ALICE));
+            await seed(`shareCacheAdmissions/${TOKEN}`, certificate);
+            const db = database();
+            const ref = doc(db, 'shareCacheAdmissions', TOKEN);
+            await assertFails(getDoc(ref));
+            await assertFails(getDocs(collection(db, 'shareCacheAdmissions')));
+            await assertFails(getDocs(query(collection(db, 'shareCacheAdmissions'), where('ownerId', '==', ALICE))));
+            await assertFails(setDoc(doc(db, 'shareCacheAdmissions', 'c'.repeat(64)), certificate));
+            await assertFails(updateDoc(ref, { projectedAt: Timestamp.now() }));
+            await assertFails(deleteDoc(ref));
+        });
+    }
+
     it('denies client writes to the audit log', async () => {
         await assertFails(addDoc(collection(asUser(ALICE), `users/${ALICE}/auditLog`), { action: 'x' }));
     });
