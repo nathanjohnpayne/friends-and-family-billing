@@ -104,7 +104,7 @@ export default function BillingYearSelector() {
                 {REVIEWABLE.includes(status) && (
                     <p className="settings-hint" id="year-review-hint">
                         {successor
-                            ? <><b>{successor.label} already exists.</b> Record new charges, credits and refunds in {successor.label}, the open year; a closed year is corrected forward.</>
+                            ? <><b>{successor.label} already exists.</b> Record new charges, credits and refunds in {successor.status === 'open' ? successor.label + ', the open year' : 'the open year'}; a closed year is corrected forward.</>
                             : <>The review catches up mid-year price changes, adds subscriptions that started this year, folds in member charges and sets {nextLabel}’s prices before {nextLabel} is created. Nothing is saved until its last step.</>}
                     </p>
                 )}

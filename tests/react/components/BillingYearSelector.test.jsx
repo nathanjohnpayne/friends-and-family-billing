@@ -181,6 +181,18 @@ describe('BillingYearSelector', () => {
         expect(screen.queryByText('Year-End Review page')).toBeNull();
     });
 
+    it('does not call the next year open when it is closed too', () => {
+        renderSelector({
+            billingYears: [
+                { id: '2027', label: '2027', status: 'open' },
+                { id: '2026', label: '2026', status: 'closed' },
+                { id: '2025', label: '2025', status: 'closed' }
+            ],
+            activeYear: { id: '2025', label: '2025', status: 'closed' }
+        });
+        expect(screen.getByText('2026 already exists.').parentElement).toHaveTextContent('2026 already exists. Record new charges, credits and refunds in the open year; a closed year is corrected forward.');
+    });
+
     it('treats a rollover event on the year as a successor even without a higher label', () => {
         renderSelector({
             billingYears: [{ id: '2026', label: '2026', status: 'settling' }],
