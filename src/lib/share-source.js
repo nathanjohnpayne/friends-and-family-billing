@@ -15,7 +15,7 @@
  * An unread or failed list is never given as [] or null: it could hide a report that a
  * refund never arrived. No state blocks a link.
  */
-import { buildPublicShareData } from './share.js';
+import { buildPublicMoneyPayload } from './household-money.js';
 
 let generation = 0;
 /** The latest read of a year's Refund Notices, whichever useRefundNotices instance made it. */
@@ -70,11 +70,10 @@ export function boundNotices(notices, ownerId, yearId) {
 }
 
 /**
- * Build the public document for one link. This is the producer seam: the output is still
- * the legacy, unmarked document, and `refundNotices` is not read until #676 returns
- *   buildPublicMoneyPayload(source, { memberId, ownerId, year: source.activeYear, scopes,
- *       refundNotices: refundNotices.notices, paymentMethods: source.settings.paymentMethods })
- * here, where notices that are not ready give the unavailable payload.
+ * Build the public document for one link: the version 1 payload, exact to the cent, from the
+ * same serializer the server uses (#676). Notices that are not ready have no list, which gives
+ * the payload without money. That never blocks a link: the server projects from the year on
+ * the first visit, and the share page never reads this document itself.
  *
  * @param {Object} source  see above
  * @param {Object} link
@@ -82,9 +81,9 @@ export function boundNotices(notices, ownerId, yearId) {
  * @param {*} link.memberId
  * @param {string[]} link.scopes
  * @param {Object} link.refundNotices  from boundNotices
- * @returns {Object|null}
+ * @returns {Object|null} null when the year has no such member
  */
-export function buildShareDocument(source, { ownerId, memberId, scopes }) {
-    return buildPublicShareData(source.familyMembers, source.bills, source.payments, memberId, scopes, ownerId,
-        source.activeYear, source.settings, source.owedAdjustments, source.creditAdjustments);
+export function buildShareDocument(source, { ownerId, memberId, scopes, refundNotices }) {
+    return buildPublicMoneyPayload(source, { memberId, ownerId, year: source.activeYear, scopes,
+        refundNotices: refundNotices.notices, paymentMethods: source.settings?.paymentMethods });
 }

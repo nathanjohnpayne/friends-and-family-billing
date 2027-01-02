@@ -36,7 +36,7 @@ function setCors(req, res) {
   res.set("Access-Control-Max-Age", "3600");
 }
 
-const { computeMemberSummary, computeHouseholdBillTotal, buildPendingChargesForShare, buildPaymentHistoryForShare, projectMemberDisputes, getServiceCreditTotalForMember, buildServiceCreditsForShare, getHouseholdOpeningBalance, buildCarriedItemsForShare } = require("./billing");
+const { projectMemberDisputes } = require("./billing");
 const { ADMISSION_PROTOCOL, MONEY_PROJECTION_VERSION, buildPublicMoneyPayload, publicMoneyDigestInput, publicMoneySourceInput, publicPaymentMethods } = require("./household-money");
 
 const EVIDENCE_URL_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
@@ -116,6 +116,13 @@ function shareLinkRefusal(tokenData) {
   return null;
 }
 
+/**
+ * The one way a share page gets its data (#676). Every visit is admitted in one
+ * transaction (admitShareVisit), so money is only ever answered from the year read
+ * there. `fresh: true` (Try again) projects again instead of reusing a certified
+ * copy; any other value is an ordinary visit. Old pages still send `refreshOnly`,
+ * which is ignored. A link that opens the page is not written to the audit log.
+ */
 exports.resolveShareToken = onRequest({ region: "us-central1" }, async (req, res) => {
   setCors(req, res);
 
@@ -129,268 +136,20 @@ exports.resolveShareToken = onRequest({ region: "us-central1" }, async (req, res
     return;
   }
 
-  const { token, refreshOnly } = req.body || {};
-  if (!token || typeof token !== "string" || token.length < 32) {
-    res.status(400).json({ error: "Invalid token" });
+  const { token, fresh } = req.body || {};
+  const tokenCheck = validateToken(token);
+  if (!tokenCheck.valid) {
+    res.status(tokenCheck.status).json({ error: tokenCheck.error });
     return;
   }
 
-  try {
-    const hash = crypto.createHash("sha256").update(token).digest("hex");
-    const tokenDoc = await db.collection("shareTokens").doc(hash).get();
-
-    if (!tokenDoc.exists) {
-      res.status(404).json({ error: "This link is invalid or has been removed." });
-      return;
-    }
-
-    const tokenData = tokenDoc.data();
-
-    const refusal = shareLinkRefusal(tokenData);
-    if (refusal) {
-      res.status(403).json({ error: refusal, canRequestLink: true });
-      return;
-    }
-
-    const yearDoc = await db
-      .collection("users")
-      .doc(tokenData.ownerId)
-      .collection("billingYears")
-      .doc(tokenData.billingYearId)
-      .get();
-
-    if (!yearDoc.exists) {
-      res.status(404).json({ error: "Billing data not found." });
-      return;
-    }
-
-    const yearData = yearDoc.data();
-    const familyMembers = (yearData.familyMembers || []).map((m) => {
-      if (!m.linkedMembers) m.linkedMembers = [];
-      return m;
-    });
-    const billsData = (yearData.bills || []).map((b) => {
-      if (!b.members) b.members = [];
-      return b;
-    });
-    const payments = yearData.payments || [];
-    const yearSettings = yearData.settings || {};
-
-    const primarySummary = computeMemberSummary(familyMembers, billsData, tokenData.memberId);
-    if (!primarySummary) {
-      res.status(404).json({ error: "Member not found in billing data." });
-      return;
-    }
-
-    const primaryMember = familyMembers.find((m) => m.id === tokenData.memberId);
-    const linkedIds = primaryMember.linkedMembers || [];
-    const linkedSummaries = linkedIds
-      .map((id) => computeMemberSummary(familyMembers, billsData, id))
-      .filter(Boolean);
-
-    const paymentTotal = payments
-      .filter((p) => p.memberId === tokenData.memberId)
-      .reduce((sum, p) => sum + (p.amount || 0), 0);
-    let combinedAnnual = computeHouseholdBillTotal(familyMembers, billsData, tokenData.memberId, linkedIds);
-    let combinedPayment = paymentTotal;
-
-    linkedSummaries.forEach((ls) => {
-      combinedPayment += payments
-        .filter((p) => p.memberId === ls.memberId)
-        .reduce((sum, p) => sum + (p.amount || 0), 0);
-    });
-
-    // Compose the member-facing owed exactly as buildPublicShareData (the React writer)
-    // and getHouseholdFinancials do: active Service Credits (#321) lower owed and the
-    // netted carried opening balance (carry_opening seeds, #322 — a carried credit is
-    // negative, a carried charge positive, summed across the primary + linked members)
-    // adjusts it, the combined result floored at 0. This Cloud Function fallback — used
-    // by ShareView on cache miss / stale-refresh and self-healed back
-    // into publicShares — must agree with the React writer and never persist an uncarried
-    // (or gross) total. carry_opening is a distinct kind, so the service-credit helper
-    // ignores it — no double-count.
-    const owedAdjustments = yearData.owedAdjustments || [];
-    const serviceCreditTotal = getServiceCreditTotalForMember(owedAdjustments, tokenData.memberId)
-      + linkedIds.reduce((s, id) => s + getServiceCreditTotalForMember(owedAdjustments, id), 0);
-    const openingBalance = getHouseholdOpeningBalance(primaryMember, owedAdjustments);
-    combinedAnnual = Math.max(0, combinedAnnual - serviceCreditTotal + openingBalance);
-
-    // Skip access increment and audit log on background refreshes (refreshOnly)
-    // to avoid double-counting when the client already incremented publicShares.
-    if (!refreshOnly) {
-      tokenDoc.ref
-        .update({
-          lastAccessedAt: FieldValue.serverTimestamp(),
-          accessCount: FieldValue.increment(1),
-        })
-        .catch(() => {});
-
-      appendAuditLog(tokenData.ownerId, {
-        action: "share_link_accessed",
-        tokenHash: hash,
-        memberId: tokenData.memberId,
-        billingYearId: tokenData.billingYearId,
-        ip: req.ip || null,
-      });
-    }
-
-    const scopes = tokenData.scopes || ["summary:read", "paymentMethods:read"];
-    const result = {
-      memberName: primarySummary.name,
-      memberId: tokenData.memberId,
-      billingYearId: tokenData.billingYearId,
-      ownerId: tokenData.ownerId,
-      year: yearData.label || tokenData.billingYearId,
-      scopes: scopes,
-    };
-
-    if (scopes.includes("summary:read")) {
-      result.summary = primarySummary;
-      result.linkedMembers = linkedSummaries;
-      result.paymentSummary = {
-        combinedAnnualTotal: Math.round(combinedAnnual * 100) / 100,
-        combinedMonthlyTotal: Math.round((combinedAnnual / 12) * 100) / 100,
-        totalPaid: Math.round(combinedPayment * 100) / 100,
-        balanceRemaining: Math.round((combinedAnnual - combinedPayment) * 100) / 100,
-      };
-      // Member-safe Service Credit line items (#337) so the cache-miss / self-healed
-      // doc explains the reduced combinedAnnualTotal exactly as the React writer does.
-      const serviceCredits = buildServiceCreditsForShare(billsData, owedAdjustments, tokenData.memberId, linkedIds);
-      if (serviceCredits.total > 0) {
-        result.serviceCredits = serviceCredits;
-      }
-      const carriedItems = buildCarriedItemsForShare(familyMembers, billsData, owedAdjustments, tokenData.memberId, linkedIds, payments, yearData.creditAdjustments || []);
-      if (carriedItems.total !== 0 || carriedItems.items.length > 0) {
-        result.carriedItems = carriedItems;
-      }
-    }
-
-    if (scopes.includes("paymentMethods:read") || scopes.includes("paymentLinks:read")) {
-      result.paymentLinks = yearSettings.paymentLinks || [];
-      result.paymentMethods = (yearSettings.paymentMethods || []).filter(
-        (m) => m.enabled
-      );
-    }
-
-    if (scopes.includes("disputes:read")) {
-      const disputesSnap = await db
-        .collection("users")
-        .doc(tokenData.ownerId)
-        .collection("billingYears")
-        .doc(tokenData.billingYearId)
-        .collection("disputes")
-        .where("memberId", "==", tokenData.memberId)
-        .get();
-
-      // Refund Notices (#319) and Charge Notices (#320) share this subcollection but
-      // are outbound Requests, not Review Requests — projectMemberDisputes excludes
-      // both kinds so a normal disputes:read link never renders them as empty
-      // Review Requests (ADR 0002, ADR 0005).
-      result.disputes = projectMemberDisputes(
-        disputesSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }))
-      );
-    }
-
-    // Refund Notices (#319) — outbound Requests sharing the disputes subcollection.
-    // Member sees only THEIR OWN notices (ADR 0005); the CF filters by memberId.
-    if (scopes.includes("refunds:read")) {
-      const refundSnap = await db
-        .collection("users")
-        .doc(tokenData.ownerId)
-        .collection("billingYears")
-        .doc(tokenData.billingYearId)
-        .collection("disputes")
-        .where("kind", "==", "refund_notice")
-        .where("memberId", "==", tokenData.memberId)
-        .get();
-
-      const refundDocs = refundSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-      result.refundNotices = filterMemberRefundNotices(refundDocs, tokenData.memberId);
-    }
-
-    // Deferred Usage Charges (#317): the member's NOT-YET-DUE pending charges,
-    // gated behind the usageCharges:read scope. Sourced from the year document's
-    // owedAdjustments[] array (already loaded above), filtered to this token
-    // member and to deferred status only. Member-safe fields only; never touches owed.
-    if (scopes.includes("usageCharges:read")) {
-      result.pendingCharges = buildPendingChargesForShare(
-        familyMembers,
-        owedAdjustments,
-        tokenData.memberId
-      );
-    }
-
-    // Member-safe payment history (#356) for the household (primary + linked),
-    // gated behind payments:read. Mirrors buildPublicShareData (the React writer)
-    // so the cache-hit, cache-miss, and self-healed publicShares doc all agree.
-    if (scopes.includes("payments:read")) {
-      result.paymentHistory = buildPaymentHistoryForShare(
-        payments,
-        [tokenData.memberId, ...linkedIds]
-      );
-    }
-
-    // Self-heal: recreate publicShares doc for future direct Firestore reads.
-    // publicShares is the single source of truth for view counts.
-    //
-    // On refreshOnly (stale-cache background refresh): the client already
-    // incremented publicShares.accessCount, so we must NOT overwrite those
-    // fields. Use merge:true and omit accessCount/lastAccessedAt to preserve
-    // the client-written values while refreshing billing data.
-    //
-    // On cache-miss (non-refreshOnly): this is the first write to publicShares,
-    // so we include access metrics seeded from shareTokens + 1 for the
-    // current visit.
-    const publicShareData = {
-      memberName: result.memberName,
-      memberId: tokenData.memberId,
-      billingYearId: tokenData.billingYearId,
-      year: result.year,
-      scopes: scopes,
-      ownerId: tokenData.ownerId,
-      // Mirror token validity fields so the client can validate expiry
-      // without reading owner-only shareTokens.
-      expiresAt: tokenData.expiresAt || null,
-      revoked: false,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (!refreshOnly) {
-      // Cache-miss: seed access metrics from shareTokens + current visit
-      publicShareData.accessCount = (tokenData.accessCount || 0) + 1;
-      publicShareData.lastAccessedAt = FieldValue.serverTimestamp();
-    }
-    if (result.summary) {
-      publicShareData.summary = result.summary;
-      publicShareData.linkedMembers = result.linkedMembers || [];
-      publicShareData.paymentSummary = result.paymentSummary;
-      // Always reconcile serviceCredits within the summary so a refresh that drops the
-      // household's credits to zero CLEARS a stale value left behind by merge:true (the
-      // field is omitted only when there are none). FieldValue.delete() is a no-op when
-      // the field is already absent.
-      publicShareData.serviceCredits = result.serviceCredits || FieldValue.delete();
-    }
-    // Reconcile on both cache-miss and refresh paths, including scope removal:
-    // merge:true must never leave old carried details readable in publicShares.
-    publicShareData.carriedItems = result.carriedItems || FieldValue.delete();
-    if (result.paymentMethods) {
-      publicShareData.paymentMethods = result.paymentMethods;
-    }
-    if (result.pendingCharges) {
-      publicShareData.pendingCharges = result.pendingCharges;
-    }
-    if (result.paymentHistory) {
-      publicShareData.paymentHistory = result.paymentHistory;
-    }
-    // merge:true ensures refreshOnly writes don't clobber accessCount/lastAccessedAt
-    db.collection("publicShares").doc(hash).set(publicShareData, { merge: true }).catch((err) => {
-      console.error("Failed to self-heal publicShares:", err);
-    });
-
-    res.status(200).json(result);
-  } catch (err) {
-    console.error("resolveShareToken error:", err);
-    res.status(500).json({ error: "An unexpected error occurred. Please try again." });
+  const admission = await admitShareVisit(sha256(token), { fresh: fresh === true });
+  if (admission.ok) {
+    res.status(200).json(admission.payload);
+    return;
   }
+  const { ok: _ok, status, ...refusal } = admission;
+  res.status(status).json(refusal);
 });
 
 function validateToken(token) {
@@ -500,9 +259,9 @@ function filterMemberRefundNotices(docs, memberId) {
 
 // ── Share admission (#675, ADR 0010 § Public cache admission protocol) ───────
 //
-// Inactive: nothing calls admitShareVisit until #676 switches resolveShareToken
-// to it. One transaction reads the live token, the year, the year's requests,
-// the cached document and its private certificate, then writes only the last two.
+// resolveShareToken answers every visit from admitShareVisit (#676). One transaction
+// reads the live token, the year, the year's requests, the cached document and its
+// private certificate, then writes only the last two.
 
 const ADMISSION_MAX_AGE_MS = 60 * 60 * 1000;
 /** Cached fields that a response does not take from the cache. */

@@ -673,7 +673,7 @@ export function projectHouseholdPreviewMoney(source, member, nextBills, openingS
 }
 
 // ─── Public money payload (#673, ADR 0010 § Public compatibility) ───────────────────
-// Unused in production until #676: both public writers stay legacy and unversioned.
+// Both public writers use it (#676): share-source.js in the app and admitShareVisit in Functions.
 
 /** Version of the public money payload. The share page accepts no other. */
 export const MONEY_PROJECTION_VERSION = 1;
@@ -717,15 +717,22 @@ export function reopenedCreditAdjustmentIds(refundNotices) {
     return ids;
 }
 
-/** Year status -> reopening context; undefined when the status or the notices are not known. */
-function reopeningContext(status, refundNotices) {
+/** Year status -> reopening context; undefined when the status or the notices are not known. An older year has no status and is open. */
+function reopeningContext(status = 'open', refundNotices) {
     if (!Array.isArray(refundNotices)) return undefined;
     if (status === 'closed' || status === 'archived') return null;
     return status === 'open' || status === 'settling' ? reopenedCreditAdjustmentIds(refundNotices) : undefined;
 }
 
 const SOURCE_ARRAYS = ['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments'];
-/** All five arrays, holding records: the authority reads a missing array as empty, which a public page must not. */
+/**
+ * A list that an older year never stored is empty, as normalizeYearData in src/lib/persistence.js
+ * loads it for the app. Only an absent field counts: null, or anything else that is not a list, is
+ * malformed, and isCompleteSource then makes the money unavailable.
+ */
+const withMissingLists = source => ({ ...source,
+    ...Object.fromEntries(SOURCE_ARRAYS.filter(field => source?.[field] === undefined).map(field => [field, []])) });
+/** All five arrays, holding records: the authority skips a malformed record, which a public page must not. */
 const isCompleteSource = source => SOURCE_ARRAYS
     .every(field => Array.isArray(source[field]) && source[field].every(row => row && typeof row === 'object'))
     && [...source.familyMembers.map(row => row.linkedMembers), ...source.bills.map(row => row.members)].every(ids => ids == null || Array.isArray(ids));
@@ -734,6 +741,8 @@ const isCompleteSource = source => SOURCE_ARRAYS
 const text = (value, fallback = '') => (typeof value === 'string' && value) || fallback;
 /** Uploaded images only, as sanitizeImageSrc in src/lib/formatting.js allows. */
 const image = value => /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(text(value)) ? value : '';
+/** Each line repeats its bill's uploaded logo, and the stored document must stay under Firestore's 1 MiB. */
+const MAX_LOGO_CHARACTERS = 600000;
 const ordinal = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
 /**
@@ -789,6 +798,9 @@ function publicSections(source, member, projection, reopened, granted, paymentMe
         sections.summary = publicMemberSummary(source.bills, member);
         sections.linkedMembers = idsFor(member).slice(1).map(id => people.get(String(id))).filter(Boolean)
             .map(linked => publicMemberSummary(source.bills, linked));
+        const lines = [sections.summary, ...sections.linkedMembers].flatMap(person => person.bills);
+        // Without uploaded logos the page shows each company's icon or initials; without the document it shows nothing.
+        if (lines.reduce((total, line) => total + line.logo.length, 0) > MAX_LOGO_CHARACTERS) lines.forEach(line => { line.logo = ''; });
         sections.paymentSummary = {
             combinedAnnualTotal: money(invoice),
             combinedMonthlyTotal: money(q(rational(BigInt(invoice), 1200n))),
@@ -853,15 +865,16 @@ function publicSections(source, member, projection, reopened, granted, paymentMe
  * projectHouseholdMoney result. The output carries no hold, cause, digest or private id.
  *
  * Anything that stops a complete projection gives the complete unavailable payload, which
- * has identity, scopes and history and no money key: a held household, a source without all
- * five arrays of records, an unknown year status, or notices that are missing, loading or failed.
+ * has identity, scopes and history and no money key: a held household, a list that is not an
+ * array of records, an unknown year status, or notices that are missing, loading or failed. A
+ * list or a status that is absent is not one of these: it counts as empty, or as open.
  * Pass an array of notices only after a successful read; never replace a failed one by [].
  *
- * @param {Object} source  the five raw arrays of one year snapshot
+ * @param {Object} yearSource  the raw arrays of one year snapshot
  * @param {Object} context
  * @param {*} context.memberId  the member the link belongs to
  * @param {string} context.ownerId
- * @param {{ id: string, label?: string, status: string }} context.year  read with the source
+ * @param {{ id: string, label?: string, status?: string }} context.year  read with the source
  * @param {string[]} context.scopes  the live token's scopes
  * @param {Array} context.refundNotices  the household's complete Refund Notices, used only for reopening
  * @param {Array} [context.paymentMethods]  the year's payment method settings
@@ -869,8 +882,9 @@ function publicSections(source, member, projection, reopened, granted, paymentMe
  *   for the member (filterMemberRefundNotices, projectMemberDisputes), each kept only under its scope
  * @returns {Object|null} null when the year has no such member, so there is no identity to show
  */
-export function buildPublicMoneyPayload(source, { memberId, ownerId, year, scopes, refundNotices, paymentMethods, history }) {
-    const member = Array.isArray(source?.familyMembers) ? source.familyMembers.find(row => row?.id === memberId) : undefined;
+export function buildPublicMoneyPayload(yearSource, { memberId, ownerId, year, scopes, refundNotices, paymentMethods, history }) {
+    const source = withMissingLists(yearSource);
+    const member = Array.isArray(source.familyMembers) ? source.familyMembers.find(row => row?.id === memberId) : undefined;
     if (!member) return null;
     const granted = Array.isArray(scopes) ? [...scopes] : [];
     const payload = (financialState, sections) => ({ memberName: text(member.name), memberId, billingYearId: year.id,

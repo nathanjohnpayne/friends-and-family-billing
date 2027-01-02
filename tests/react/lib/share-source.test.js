@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { boundNotices, buildShareDocument, changeReadNotices, currentNotices, failNoticeRead, finishNoticeRead,
     forgetNoticeRead, startNoticeRead } from '@/lib/share-source.js';
-import { buildPublicShareData, buildShareScopes } from '@/lib/share.js';
+import { buildShareScopes } from '@/lib/share.js';
 import { buildPublicMoneyPayload } from '@/lib/household-money.js';
 
 const notReceived = { id: 'n1', kind: 'refund_notice', memberId: 1, confirmation: 'not_received', creditAdjustmentId: 'c1' };
@@ -96,24 +96,16 @@ describe('the producer seam (#674)', () => {
         loaded: () => { finishNoticeRead(startNoticeRead('u1', '2026'), [notReceived]); }
     };
 
-    it.each(Object.keys(states))('builds the same legacy document with %s notices', state => {
-        states[state]();
-        const document = buildShareDocument({ ...source, refundNotices: currentNotices('u1', '2026') },
-            { ownerId: 'u1', memberId: 1, scopes, refundNotices: currentNotices('u1', '2026') });
-        expect(document).toStrictEqual(buildPublicShareData(source.familyMembers, source.bills, source.payments, 1, scopes, 'u1',
-            source.activeYear, source.settings, source.owedAdjustments, source.creditAdjustments));
-        expect(document).not.toHaveProperty('moneyProjectionVersion');
-        expect(document).not.toHaveProperty('financialState');
-    });
-
-    // The call #676 makes here: the source has to supply every argument, and unread notices withhold the money.
+    // Net paid 130 shows that the report reopened the $30 credit; 100 that the refund counts.
     it.each([['missing', undefined], ['loading', undefined], ['error', undefined], ['empty', 100], ['loaded', 130]])(
-        'holds all that buildPublicMoneyPayload needs, with %s notices', (state, netPaid) => {
+        'builds the version 1 document from the whole source, with %s notices', (state, netPaid) => {
             states[state]();
-            const { notices } = boundNotices(currentNotices('u1', '2026'), 'u1', '2026');
-            const payload = buildPublicMoneyPayload(source, { memberId: 1, ownerId: 'u1', year: source.activeYear, scopes,
-                refundNotices: notices, paymentMethods: source.settings.paymentMethods });
-            expect(payload.financialState).toBe(netPaid === undefined ? 'unavailable' : 'available');
-            expect(payload.paymentSummary?.totalPaid).toBe(netPaid);
+            const refundNotices = boundNotices(currentNotices('u1', '2026'), 'u1', '2026');
+            const document = buildShareDocument(source, { ownerId: 'u1', memberId: 1, scopes, refundNotices });
+            expect(document).toStrictEqual(buildPublicMoneyPayload(source, { memberId: 1, ownerId: 'u1', year: source.activeYear, scopes,
+                refundNotices: refundNotices.notices, paymentMethods: source.settings.paymentMethods }));
+            expect(document).toMatchObject({ moneyProjectionVersion: 1, financialState: netPaid === undefined ? 'unavailable' : 'available' });
+            expect(document.paymentSummary?.totalPaid).toBe(netPaid);
+            expect(Object.hasOwn(document, 'paymentMethods')).toBe(netPaid !== undefined);
         });
 });

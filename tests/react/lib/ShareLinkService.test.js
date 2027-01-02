@@ -44,14 +44,6 @@ vi.mock('@/lib/share.js', async importOriginal => ({
     // The real builder, so the tests see the document that is actually written (#464).
     buildShareTokenDoc: vi.fn((await importOriginal()).buildShareTokenDoc),
     buildShareUrl: vi.fn((_origin, token) => 'https://example.com/share?token=' + token),
-    buildPublicShareData: vi.fn(() => ({
-        memberName: 'Alice',
-        memberId: 1,
-        billingYearId: '2026',
-        scopes: ['summary:read'],
-        ownerId: 'user-1',
-        summary: { name: 'Alice' },
-    })),
     computeExpiryDate: vi.fn((days) => (days > 0 ? new Date('2027-04-06') : null)),
 }));
 

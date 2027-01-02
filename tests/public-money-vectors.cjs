@@ -56,7 +56,13 @@ const available = [
     ['a live payment beside a reversed pair', { bills: [bill(100)], payments: reversed }, [100, 0, 100, 120, 0, 120, -20]],
     ['signed half cents', { owedAdjustments: [owed('o', -0.005)], payments: [pay('p', 0.005)], creditAdjustments: [refund('r', 0.005)] }, [0, 0, 0, 0.01, 0.01, 0, -0.01]],
     ['exponent-form and negative-zero sources', { bills: [bill(1e-7)], payments: [pay('p', -0)], owedAdjustments: [owed('o', -0)] }, [0, 0, 0, 0, 0, 0, 0]],
-    ['no records at all', {}, [0, 0, 0, 0, 0, 0, 0]]
+    ['no records at all', {}, [0, 0, 0, 0, 0, 0, 0]],
+    // An older year may never have stored a list or a status: the app loads them as empty and open (#676).
+    ['no bills stored', { bills: undefined, payments: [pay('p', 5)] }, [0, 0, 0, 5, 0, 5, -5]],
+    ['no payments stored', { bills: [bill(100)], payments: undefined }, [100, 0, 100, 0, 0, 0, 100]],
+    ['no refunds stored', { ...P120, creditAdjustments: undefined }, [100, 0, 100, 120, 0, 120, -20]],
+    ['no owed adjustments stored', { bills: [bill(100)], owedAdjustments: undefined }, [100, 0, 100, 0, 0, 0, 100]],
+    ['no year status stored, which reopens a credit as an open year does', { ...P120, creditAdjustments: [refund('r', 20)] }, [100, 0, 100, 120, 0, 120, -20], { refundNotices: [notice('r')], year: { id: '2026' } }]
 ].map(([name, source, money, extra]) => ({ name, source: state(source), context: context(extra), money }));
 
 const bad = value => ({ payments: [pay('p', value)] });
@@ -74,14 +80,16 @@ const unavailable = [
     ['an infeasible allocation', { owedAdjustments: ['A', 'B'].map(id => owed(id, 0.006, 'carry_opening', 'carried_in', { items: [{ sourceId: id, kind: 'usage_charge', amount: 0.01 }] })) }],
     ['an unsafe total', { bills: [bill(tooBig)], owedAdjustments: [owed('o', tooBig)] }],
     ['cents that dollars cannot state', { payments: [pay('p', 90071992547409.9), pay('q', 0.01)] }],
-    ...['bills', 'payments', 'creditAdjustments', 'owedAdjustments'].map(field => ['no ' + field, { [field]: undefined }]),
+    // Present but not a list is malformed, unlike an absent field.
+    ...['bills', 'payments', 'creditAdjustments', 'owedAdjustments'].flatMap(field => [null, {}, '', 0, false]
+        .map(value => [field + ' stored as ' + JSON.stringify(value), { [field]: value }])),
     ...['familyMembers', 'bills', 'payments', 'creditAdjustments', 'owedAdjustments'].map(field => ['an empty record in ' + field, { [field]: [...state()[field], null] }]),
     ['bill members that are not a list', { bills: [{ ...bill(100), members: '1' }] }],
     ['linked members that are not a list', { familyMembers: people({ 0: 2 }) }],
     ['notices that are not loaded', {}, { refundNotices: undefined }],
     ['notices that failed', {}, { refundNotices: null }],
     ['notices missing in a closed year', {}, { refundNotices: undefined, year: { id: '2026', status: 'closed' } }],
-    ['an unknown year status', {}, { year: { id: '2026' } }]
+    ...['reopened', '', null, 0].map(status => ['the year status ' + JSON.stringify(status), {}, { year: { id: '2026', status } }])
 ].map(([name, source, extra]) => ({ name, source: state({ bills: [bill(100)], ...source }), context: context(extra) }));
 
 // Every private field carries the word PRIVATE; every list has more than one shape of row.

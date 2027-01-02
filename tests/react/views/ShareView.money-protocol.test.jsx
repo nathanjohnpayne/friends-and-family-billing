@@ -1,24 +1,20 @@
 /**
- * ShareView against the future public money protocol (#672). No writer emits it yet, so
- * each test injects the resolver responses and drives the real component.
+ * ShareView against the public money protocol (#672, #676): each test injects what
+ * /resolveShareToken answers and drives the real component.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ALL_SCOPES, availablePayload, unavailablePayload, unmarkedPayload, versionedSummary, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
+import { availablePayload, unavailablePayload, unmarkedPayload, disputes, refundNotices } from '../helpers/publicMoneyPayloads.js';
 import { buildPublicMoneyPayload } from '@/lib/household-money.js';
 import vectors from '../../public-money-vectors.cjs';
 
 vi.mock('@/lib/firebase.js', () => ({ db: {}, storage: {} }));
 const mockGetDoc = vi.fn();
-const mockUpdateDoc = vi.fn();
 vi.mock('firebase/firestore', () => ({
     doc: () => 'doc-ref',
-    getDoc: (...args) => mockGetDoc(...args),
-    updateDoc: (...args) => mockUpdateDoc(...args),
-    increment: n => n
+    getDoc: (...args) => mockGetDoc(...args)
 }));
-vi.mock('@/lib/validation.js', async importOriginal => ({ ...(await importOriginal()), hashToken: async token => 'hashed_' + token }));
 
 import ShareView from '@/app/views/ShareView.jsx';
 
@@ -42,9 +38,6 @@ function respond(...responses) {
     responses.forEach(response => resolver.mockImplementationOnce(async () => response));
     resolver.mockImplementation(async () => { throw new Error('unexpected read'); });
     global.fetch = vi.fn((url, init) => url === '/resolveShareToken' ? resolver(JSON.parse(init.body)) : Promise.resolve(ok({ message: 'ok' })));
-}
-function cached(data) {
-    mockGetDoc.mockResolvedValue({ exists: () => true, data: () => ({ ...data, revoked: false, expiresAt: null, updatedAt: { toDate: () => new Date() } }) });
 }
 /** One shared vector, serialized and sent as JSON. */
 const serialized = ({ source, context }) => JSON.parse(JSON.stringify(buildPublicMoneyPayload(source, context)));
@@ -73,8 +66,8 @@ async function expectMoneyShown() {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    // The only document the page still reads itself is a payment method's QR code.
     mockGetDoc.mockResolvedValue({ exists: () => false });
-    mockUpdateDoc.mockResolvedValue();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     Object.defineProperty(window, 'location', { writable: true, value: { ...originalLocation, search: '?token=abc123' } });
 });
@@ -84,20 +77,8 @@ afterEach(() => {
 });
 
 describe('ShareView money protocol (#672)', () => {
-    it('renders a version 1 available response exactly as the same unmarked response', async () => {
-        const html = [];
-        for (const payload of [unmarkedPayload(), availablePayload()]) {
-            respond(ok(payload));
-            const { container, unmount } = render(<ShareView />);
-            await expectMoneyShown();
-            html.push(container.innerHTML.replace(/_r_\w+_/g, 'id'));
-            unmount();
-        }
-        expect(html[1]).toBe(html[0]);
-    });
-
     it('withholds all money and every money action on a hold, and keeps history and its actions', async () => {
-        // The payload still carries every money section, as a merged cache could.
+        // The payload still carries every money section.
         respond(ok(availablePayload({ financialState: 'unavailable' })));
         render(<ShareView />);
         expect(await screen.findByRole('heading', { name: UNAVAILABLE })).toBeInTheDocument();
@@ -142,8 +123,9 @@ describe('ShareView money protocol (#672)', () => {
 
         await tryAgain();
         await expectMoneyShown();
-        expect(resolver.mock.calls).toEqual([[{ token: 'abc123' }], [{ token: 'abc123' }], [{ token: 'abc123' }]]);
-        expect(mockGetDoc).toHaveBeenCalledTimes(1);
+        // Only Try again asks for a fresh projection.
+        expect(resolver.mock.calls).toEqual([[{ token: 'abc123' }], [{ token: 'abc123', fresh: true }], [{ token: 'abc123', fresh: true }]]);
+        expect(mockGetDoc).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -212,13 +194,15 @@ describe('ShareView money protocol (#672)', () => {
     });
 
     it('replaces available money with the response read after a report', async () => {
-        const paymentSummary = versionedSummary({ combinedAnnualTotal: 500, combinedMonthlyTotal: 41.67, totalPaid: 110.05, balanceRemaining: 389.95 });
+        const paymentSummary = { combinedAnnualTotal: 500, combinedMonthlyTotal: 41.67, usageChargesBilled: 0, totalOwed: 500,
+            paymentsReceived: 110.05, refundsAndCarryForwards: 0, totalPaid: 110.05, balanceRemaining: 389.95 };
         respond(ok(availablePayload()), ok(availablePayload({ paymentSummary })));
         render(<ShareView />);
         await expectMoneyShown();
         expect(screen.queryByText('$389.95 due for 2026')).not.toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: 'I Have Not Received It' }));
         expect(await screen.findByText('$389.95 due for 2026')).toBeInTheDocument();
+        expect(resolver.mock.calls.at(-1)).toEqual([{ token: 'abc123', fresh: true }]);
     });
 
     it('removes available money when the read after a report fails, and keeps the report', async () => {
@@ -258,58 +242,6 @@ describe('ShareView money protocol (#672)', () => {
         await userEvent.click(await screen.findByRole('button', { name: 'Confirm Receipt' }));
         expect(await screen.findByText('Try later.')).toBeInTheDocument();
         expect(resolver).toHaveBeenCalledTimes(1);
-    });
-
-    describe('a marked cached copy', () => {
-        const scopes = ALL_SCOPES.filter(scope => scope !== 'refunds:read');
-
-        it.each(['available', 'unavailable'])('is never rendered (%s): the page reads the source', async financialState => {
-            cached(availablePayload({ scopes, financialState }));
-            const live = pending();
-            respond(live.promise);
-            render(<ShareView />);
-            await waitFor(() => expect(resolver).toHaveBeenCalledWith({ token: 'abc123' }));
-            expect(screen.getByText(/Loading your annual billing summary/)).toBeInTheDocument();
-            await live.settle(ok(unavailablePayload()));
-            expect(screen.getByRole('heading', { name: UNAVAILABLE })).toBeInTheDocument();
-            expect(mockUpdateDoc).not.toHaveBeenCalled();
-        });
-
-        it('makes an unmarked live response fail closed', async () => {
-            cached(unavailablePayload({ scopes }));
-            respond(ok(unmarkedPayload()));
-            render(<ShareView />);
-            expect(await screen.findByRole('heading', { name: LOAD_FAILURE })).toBeInTheDocument();
-            expectMoneyWithheld();
-        });
-    });
-
-    it.each([
-        ['network failure', () => Promise.reject(new TypeError('offline'))],
-        ['server error', () => failed(500)],
-        ['body that is not JSON', () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } })]
-    ])('can retry a first read that fails after a marked cached copy: %s', async (_name, response) => {
-        cached(unavailablePayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
-        respond();
-        resolver.mockImplementationOnce(async () => response()).mockImplementationOnce(async () => ok(availablePayload()));
-        render(<ShareView />);
-        expect(await screen.findByRole('heading', { name: LOAD_FAILURE })).toBeInTheDocument();
-        await tryAgain();
-        await expectMoneyShown();
-    });
-
-    it('reads the source when a marked cached copy is itself malformed', async () => {
-        cached({ ...unavailablePayload(), scopes: {}, carriedItems: 'x' });
-        respond(ok(availablePayload()));
-        render(<ShareView />);
-        await expectMoneyShown();
-    });
-
-    it('still refuses a revoked link on a first read after a marked cached copy', async () => {
-        cached(unavailablePayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
-        respond(failed(403, { error: 'This link has been revoked.' }));
-        render(<ShareView />);
-        expect(await screen.findByText('This link has been revoked.')).toBeInTheDocument();
     });
 
     it('never goes blank, whichever one field is malformed', async () => {
@@ -361,17 +293,72 @@ describe('ShareView money protocol (#672)', () => {
             return page;
         };
 
-        // The page does not state every credit yet; #676 gives it the new figures to render.
-        it('renders every available vector and the amount still due', async () => {
+        const dollars = value => (value < 0 ? '−$' : '$') + Math.abs(value).toFixed(2);
+        const row = label => screen.queryByText(label, { selector: 'td' })?.closest('tr').lastElementChild.textContent;
+        const card = label => screen.queryByText(label, { selector: '.share-stat-label' })?.parentElement.querySelector('.share-stat-value').textContent;
+
+        // Every figure is read back from the page and compared with the serializer's, to the cent.
+        it('states every amount of every available vector', async () => {
+            const seen = { billed: 0, sentBack: 0, nothingOwed: 0 };
             for (const vector of available) {
                 const payload = serialized(vector);
-                const { unmount } = await show(payload);
-                const { balanceRemaining } = payload.paymentSummary;
-                expect(screen.queryByRole('button', { name: 'Try again' }), vector.name).not.toBeInTheDocument();
-                if (balanceRemaining > 0) expect(document.body.textContent, vector.name).toContain('$' + balanceRemaining.toFixed(2) + ' due for 2026');
-                else expect(document.body.textContent, vector.name).not.toContain('due for 2026');
+                const { container, unmount } = await show(payload);
+                const ps = payload.paymentSummary;
+                const at = vector.name;
+                const settled = ps.balanceRemaining <= 0 && ps.totalPaid > 0;
+                expect(screen.queryByRole('button', { name: 'Try again' }), at).not.toBeInTheDocument();
+                expect(card(settled ? 'Annual total' : 'Annual Total'), at).toBe(dollars(ps.combinedAnnualTotal));
+                if (settled) expect(card('Your share'), at).toBe(dollars(ps.combinedMonthlyTotal) + '/mo');
+                else {
+                    expect(card('Paid to Date'), at).toBe(dollars(ps.totalPaid));
+                    expect(card(ps.balanceRemaining > 0 ? 'Balance Due' : 'Balance Remaining'), at).toBe(dollars(ps.balanceRemaining));
+                }
+                if (ps.balanceRemaining > 0) expect(container.textContent, at).toContain(dollars(ps.balanceRemaining) + ' due for 2026');
+                else expect(container.textContent, at).not.toContain('due for 2026');
+
+                // Billed charges lead from the annual bills to the total owed, and are absent at zero.
+                const billed = ps.usageChargesBilled !== 0;
+                expect(row('Usage charges billed'), at).toBe(billed ? '+' + dollars(ps.usageChargesBilled) : undefined);
+                expect(row('Total owed'), at).toBe(billed ? dollars(ps.totalOwed) : undefined);
+                expect(card('Total owed'), at).toBe(billed ? dollars(ps.totalOwed) : undefined);
+                if (billed) expect(row('Household Total'), at).toBe(dollars(ps.combinedAnnualTotal));
+                // Refunds and carried credit come off the payments, and are absent at zero.
+                const sentBack = ps.refundsAndCarryForwards !== 0;
+                expect(row('Payments received'), at).toBe(sentBack ? dollars(ps.paymentsReceived) : undefined);
+                expect(row('Refunds / credit carried forward'), at).toBe(sentBack ? '−' + dollars(ps.refundsAndCarryForwards) : undefined);
+                expect(row('Paid to date'), at).toBe(sentBack ? dollars(ps.totalPaid) : undefined);
+
+                // Progress is a share of the total owed, and nothing owed has no percentage.
+                const percent = !settled && ps.totalOwed > 0 ? Math.min(100, Math.max(0, Math.round(ps.totalPaid / ps.totalOwed * 100))) + '% paid' : undefined;
+                expect(container.querySelector('.share-progress-label')?.textContent, at).toBe(percent);
+                expect(container.textContent, at).not.toMatch(/NaN|Infinity|undefined/);
+                if (payload.carriedItems || payload.serviceCredits || billed) {
+                    // The rows from the bills down to the total add up, as the member would add them.
+                    const cents = [...container.querySelectorAll('.share-credit-recon tr')].map(line => line.lastElementChild.textContent)
+                        .map(value => Math.round(Number(value.replace('−', '-').replace(/[^\d.-]/g, '')) * 100));
+                    const total = cents.length - (billed ? 3 : 1);
+                    expect(cents.slice(0, total).reduce((sum, value) => sum + value, 0), at).toBe(cents[total]);
+                    if (billed) expect(cents[total] + cents[total + 1], at).toBe(cents[total + 2]);
+                }
+                seen.billed += billed; seen.sentBack += sentBack; seen.nothingOwed += ps.totalOwed === 0;
                 unmount();
             }
+            expect(Math.min(...Object.values(seen))).toBeGreaterThan(2);
+        });
+
+        it('adds billed charges to the sentence that explains the amount due', async () => {
+            const payload = serialized(available.find(vector => vector.name === 'unused carried credit against a $100 charge'));
+            const { container } = await show(payload);
+            expect(container.querySelector('.share-lead-sub').textContent)
+                .toBe('$60.00 of bills less $132.00 carried from previous year plus $72.00 of unused credit plus $100.00 of usage charges billed · nothing paid yet');
+            expect(screen.getByText('$28.00 due for 2026')).toBeInTheDocument();
+        });
+
+        it('compares what is paid with the total owed, billed charges included', async () => {
+            await show(serialized(available.find(vector => vector.name === 'A: billed charge beside a paid bill')));
+            expect(screen.getByText('$40.00 due for 2026')).toBeInTheDocument();
+            expect(screen.getByText('$100.00 of $140.00 paid')).toBeInTheDocument();
+            expect(screen.getByText('71% paid')).toBeInTheDocument();
         });
 
         it('renders every section of a full household', async () => {
@@ -390,27 +377,6 @@ describe('ShareView money protocol (#672)', () => {
                 expectMoneyWithheld({ historicalAmounts: [] });
                 unmount();
             }
-        });
-    });
-
-    describe("today's unmarked traffic", () => {
-        it('still renders from a fresh cache, counts once and makes no live read', async () => {
-            cached(unmarkedPayload({ scopes: ALL_SCOPES.filter(scope => scope !== 'refunds:read') }));
-            respond();
-            render(<ShareView />);
-            await expectMoneyShown();
-            expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
-            expect(global.fetch).not.toHaveBeenCalled();
-        });
-
-        it('does not reread after a refund report, and still prints a missing amount as $0.00', async () => {
-            const { amount: _amount, ...notice } = refundNotices[0];
-            respond(ok(unmarkedPayload({ refundNotices: [notice] })));
-            render(<ShareView />);
-            await userEvent.click(await screen.findByRole('button', { name: 'Confirm Receipt' }));
-            expect(await screen.findByText('You confirmed you received this refund.')).toBeInTheDocument();
-            expect(screen.getByText('$0.00')).toBeInTheDocument();
-            expect(resolver).toHaveBeenCalledTimes(1);
         });
     });
 });

@@ -1,6 +1,7 @@
-// Share admission (#675) against the Firestore emulator: admitShareVisit from
-// functions/index.js, through the real Admin SDK transaction. It lives beside the rules
-// suite because both need the emulator; run it with npm run test:rules.
+// Share admission (#675, #676) against the Firestore emulator: the exported resolveShareToken
+// handler, through the real Admin SDK transaction. Every answer also passes the page's own
+// check. It lives beside the rules suite because both need the emulator; run it with
+// npm run test:rules.
 //
 // A certificate that is not rewritten means that the visit did not project: the same
 // write publishes the money and its certificate. `admit` reports that as `projected`.
@@ -13,11 +14,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { doc, increment, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { buildPublicMoneyPayload } from '../../src/lib/household-money.js';
+import { admitPublicShare } from '../../src/lib/public-money-protocol.js';
+import vectors from '../public-money-vectors.cjs';
 
 const functionsRequire = createRequire(new URL('../../functions/index.js', import.meta.url));
-const { _testHelpers, resolveShareToken } = functionsRequire('./index.js');
+const { resolveShareToken } = functionsRequire('./index.js');
 const { getFirestore, Timestamp, Transaction } = functionsRequire('firebase-admin/firestore');
-const { admitShareVisit } = _testHelpers;
 
 const db = getFirestore();
 const TOKEN = 'ab'.repeat(32);
@@ -79,10 +81,24 @@ async function snapshotDatabase(...except) {
     return found;
 }
 
+/** One request to the endpoint, as a browser receives it. */
+async function post(body = {}) {
+    const response = {};
+    await resolveShareToken({ method: 'POST', headers: {}, body: { token: TOKEN, ...body } }, {
+        set() {}, status(code) { response.status = code; return this; }, json(data) { response.body = JSON.parse(JSON.stringify(data)); return this; } });
+    return response;
+}
+async function visitLink(body) {
+    const { status, body: answer } = await post(body);
+    if (status !== 200) return { ok: false, status, ...answer };
+    expect(admitPublicShare(answer).state).toBe(answer.financialState); // the page accepts it
+    return { ok: true, payload: answer };
+}
+
 /** One committed visit: what it returned, and whether it published a new certificate. */
 async function admit(options) {
     const before = (await db.doc(CERTIFICATE_PATH).get()).updateTime?.valueOf();
-    const result = await admitShareVisit(HASH, options);
+    const result = await visitLink(options);
     const after = await db.doc(CERTIFICATE_PATH).get();
     return { ...result, projected: after.updateTime?.valueOf() !== before, certificate: after.data() };
 }
@@ -90,7 +106,7 @@ const totalPaid = visit => visit.payload.paymentSummary.totalPaid;
 const balance = visit => visit.payload.paymentSummary.balanceRemaining;
 const ageCertificate = ms => db.doc(CERTIFICATE_PATH).update({ projectedAt: Timestamp.fromMillis(Date.now() - ms) });
 
-/** What an upgraded client stores from #676 on, written by the web SDK under the rules. */
+/** What the owner's app stores (#676), written by the web SDK under the rules. */
 async function clientRewrite(change = envelope => envelope) {
     const source = await read(YEAR_PATH);
     const token = await read(TOKEN_PATH);
@@ -157,11 +173,11 @@ describe('one admission', () => {
                 return original.apply(this, args);
             });
         }
-        expect((await admitShareVisit(HASH)).ok).toBe(true);
+        expect((await visitLink()).ok).toBe(true);
         const reads = [TOKEN_PATH, YEAR_PATH, YEAR_PATH + '/disputes', CACHE_PATH, CERTIFICATE_PATH].map(path => 'get ' + path);
         expect(calls).toEqual([...reads, 'set ' + CACHE_PATH, 'set ' + CERTIFICATE_PATH]);
         calls.length = 0;
-        expect((await admitShareVisit(HASH)).ok).toBe(true);
+        expect((await visitLink()).ok).toBe(true);
         expect(calls).toEqual([...reads, 'update ' + CACHE_PATH]);
         expect(await snapshotDatabase(CACHE_PATH, CERTIFICATE_PATH)).toEqual(before);
     });
@@ -192,7 +208,7 @@ describe('one admission', () => {
         ]) {
             await change();
             const before = await snapshotDatabase();
-            for (const fresh of [false, true]) expect(await admitShareVisit(HASH, { fresh })).toEqual({ ok: false, ...refusal });
+            for (const fresh of [false, true]) expect(await visitLink({ fresh })).toEqual({ ok: false, ...refusal });
             expect(await snapshotDatabase()).toEqual(before);
         }
     });
@@ -200,9 +216,9 @@ describe('one admission', () => {
     it('refuses a link whose year or member is gone', async () => {
         await seedLink();
         await editYear({ familyMembers: [{ id: 2, name: 'Kenji', linkedMembers: [] }] });
-        expect(await admitShareVisit(HASH)).toEqual({ ok: false, status: 404, error: 'Member not found in billing data.' });
+        expect(await visitLink()).toEqual({ ok: false, status: 404, error: 'Member not found in billing data.' });
         await db.doc(YEAR_PATH).delete();
-        expect(await admitShareVisit(HASH)).toEqual({ ok: false, status: 404, error: 'Billing data not found.' });
+        expect(await visitLink()).toEqual({ ok: false, status: 404, error: 'Billing data not found.' });
         expect(await read(CACHE_PATH)).toBeUndefined();
     });
 });
@@ -490,22 +506,111 @@ describe('when a certified page is projected again', () => {
         });
     }
 
-    it('recovers from a legacy resolver that overwrites the cache, and that resolver never certifies anything', async () => {
-        const certificate = (await db.doc(CERTIFICATE_PATH).get()).updateTime.valueOf();
-        await editYear({ creditAdjustments: [refund('r1', 30)] }); // legacy money ignores refunds
-        await admit();
-        const certified = (await db.doc(CERTIFICATE_PATH).get()).updateTime.valueOf();
-        expect(certified).not.toBe(certificate);
-        const before = (await db.doc(CACHE_PATH).get()).updateTime.valueOf();
-        const response = {};
-        await resolveShareToken({ method: 'POST', headers: {}, body: { token: TOKEN, refreshOnly: true } }, {
-            set() {}, status(code) { response.status = code; return this; }, json(body) { response.body = body; return this; } });
-        expect([response.status, response.body.paymentSummary.totalPaid]).toEqual([200, 100]);
-        await vi.waitFor(async () => expect((await db.doc(CACHE_PATH).get()).updateTime.valueOf()).not.toBe(before)); // it heals after it answers
-        expect((await db.doc(CERTIFICATE_PATH).get()).updateTime.valueOf()).toBe(certified);
+    it('replaces what an owner tab from before #676 stores, whose money ignores refunds', async () => {
+        await editYear({ creditAdjustments: [refund('r1', 30)] });
+        expect(totalPaid(await admit())).toBe(70);
+        const { moneyProjectionVersion: _version, financialState: _state, lastAccessedAt: _last, ...old } = await read(CACHE_PATH);
+        await assertSucceeds(setDoc(doc(testEnv.authenticatedContext('owner').firestore(), CACHE_PATH), { ...old, updatedAt: serverTimestamp(), paymentLinks: [],
+            paymentSummary: { combinedAnnualTotal: 100, combinedMonthlyTotal: 8.33, totalPaid: 100, balanceRemaining: 0 } }));
         const visit = await admit();
-        expect([visit.projected, totalPaid(visit)]).toEqual([true, 70]);
-        expect((await read(CACHE_PATH)).paymentSummary.totalPaid).toBe(70);
+        expect([visit.projected, totalPaid(visit), balance(visit)]).toEqual([true, 70, 30]);
+        expect(await read(CACHE_PATH)).toMatchObject({ moneyProjectionVersion: 1, paymentSummary: { totalPaid: 70 } });
+    });
+});
+
+describe('every shared vector', () => {
+    const { available, unavailable } = vectors.cases;
+    /** Store the vector's year and requests; false for a value that Firestore cannot hold. */
+    async function store({ source, context }) {
+        const { id: _id, ...fields } = context.year;
+        if (!Array.isArray(context.refundNotices)) return false; // the server always reads them
+        await testEnv.clearFirestore();
+        await db.doc(TOKEN_PATH).set({ ownerId: 'owner1', memberId: 1, billingYearId: '2026', scopes: context.scopes, revoked: false, expiresAt: null });
+        const stored = Object.fromEntries(Object.entries({ ...source, ...fields }).filter(([, value]) => value !== undefined));
+        try {
+            await db.doc('users/owner1/billingYears/2026').set({ ...stored, settings: { paymentMethods: context.paymentMethods } });
+        } catch {
+            return false;
+        }
+        for (const { id, ...request } of context.refundNotices) await db.doc(`users/owner1/billingYears/2026/disputes/${id}`).set(request);
+        return true;
+    }
+    const money = ({ refundNotices: _notices, disputes: _disputes, ...rest }) => rest;
+
+    it('answers the same amounts as the app builds, projected and then reused', async () => {
+        const seen = { stored: 0, reused: 0 };
+        for (const vector of available) {
+            if (!await store(vector)) continue;
+            const client = JSON.parse(JSON.stringify(buildPublicMoneyPayload(vector.source, vector.context)));
+            const first = await admit();
+            expect(money(first.payload), vector.name).toEqual(money(client));
+            await db.doc(TOKEN_PATH).update({ scopes: vector.context.scopes.filter(scope => scope !== 'refunds:read') });
+            await admit();
+            const again = await admit(); // without refunds:read, which always projects
+            expect(money(again.payload).paymentSummary, vector.name).toEqual(client.paymentSummary);
+            seen.stored += 1;
+            seen.reused += !again.projected;
+        }
+        expect(seen).toEqual({ stored: available.length, reused: available.length });
+    }, 60000);
+
+    it('withholds every key of money from the answer and the document for a source that cannot be projected', async () => {
+        let stored = 0;
+        for (const vector of unavailable) {
+            if (!await store(vector)) continue;
+            stored += 1;
+            const { payload } = await admit();
+            const cached = await read(CACHE_PATH);
+            expect([payload.financialState, cached.financialState], vector.name).toEqual(['unavailable', 'unavailable']);
+            for (const key of MONEY_KEYS) for (const shown of [payload, cached]) expect(shown, vector.name).not.toHaveProperty(key);
+            expect(JSON.stringify([payload, cached]), vector.name).not.toMatch(/hold|INVALID|INFEASIBLE|UNSAFE|digest|protocol|projectedAt/i);
+        }
+        expect(stored).toBeGreaterThan(unavailable.length - 6);
+    }, 60000);
+});
+
+describe('requests from pages of any age', () => {
+    it('treats only `fresh: true` as Try again', async () => {
+        await seedLink();
+        await admit();
+        for (const body of [{ fresh: 'true' }, { fresh: 1 }, { fresh: {} }, { fresh: null }, { refreshOnly: true }]) expect((await admit(body)).projected, JSON.stringify(body)).toBe(false);
+        expect((await admit({ fresh: true })).projected).toBe(true);
+    });
+
+    it('answers an old tab’s background refresh as a counted visit, beside the count that the tab writes itself', async () => {
+        await seedLink();
+        await admit();
+        await assertSucceeds(updateDoc(doc(guest(), CACHE_PATH), { accessCount: increment(1), lastAccessedAt: serverTimestamp() }));
+        expect(totalPaid(await admit({ refreshOnly: true }))).toBe(100);
+        expect((await read(CACHE_PATH)).accessCount).toBe(3);
+    });
+
+    it('shows the Review Requests of a household with a carry, whose cached page hid them (#749)', async () => {
+        await seedLink({ source: { owedAdjustments: [seedRow('o', -20, { fromYear: '2025' })] } });
+        await addRequest('d1', { memberId: 1, billId: 'bill', billName: 'Internet', message: 'Why?', status: 'resolved', userReview: { state: 'requested' } });
+        await clientRewrite();
+        for (const body of [{}, {}, { refreshOnly: true }]) {
+            const visit = await admit(body);
+            expect(visit.payload.carriedItems.total).toBe(-20);
+            expect(visit.payload.disputes).toMatchObject([{ id: 'd1', userReview: { state: 'requested' } }]);
+        }
+    });
+
+    it('leaves the token, the audit log and every other document as they were', async () => {
+        await seedLink();
+        const before = await snapshotDatabase();
+        for (const body of [{}, {}, { fresh: true }, { refreshOnly: true }]) await admit(body);
+        expect(await snapshotDatabase(CACHE_PATH, CERTIFICATE_PATH)).toEqual(before);
+    });
+});
+
+describe('uploaded logos', () => {
+    it('serves the page without logos when a repeated one would outgrow the document', async () => {
+        await seedLink();
+        const logo = 'data:image/png;base64,' + 'A'.repeat(600 * 1024);
+        await editYear({ bills: [{ id: 'bill', name: 'Internet', logo, amount: 100, billingFrequency: 'annual', members: [1, 2] }] });
+        const visit = await admit();
+        expect([visit.ok, visit.payload.paymentSummary.combinedAnnualTotal, visit.payload.summary.bills[0].logo]).toEqual([true, 100, '']);
     });
 });
 
@@ -534,7 +639,7 @@ describe('visit counts', () => {
 
     it('counts concurrent visits exactly', async () => {
         await seedLink();
-        const results = await Promise.all(Array.from({ length: 4 }, () => admitShareVisit(HASH)));
+        const results = await Promise.all(Array.from({ length: 4 }, () => visitLink()));
         const admitted = results.filter(result => result.ok);
         expect(admitted.length).toBeGreaterThan(0);
         admitted.forEach(result => expect(totalPaid(result)).toBe(100));
@@ -548,19 +653,18 @@ describe('failures', () => {
     beforeEach(async () => {
         errors = vi.spyOn(console, 'error').mockImplementation(() => {});
         await seedLink();
-        await admitShareVisit(HASH);
+        await visitLink();
     });
     const expectNothingCommitted = async () => {
         const before = await snapshotDatabase();
-        expect(await admitShareVisit(HASH)).toEqual(FAILURE);
+        expect(await visitLink()).toEqual(FAILURE);
         expect(await snapshotDatabase()).toEqual(before);
         expect(errors.mock.calls).toEqual([['Share admission failed.']]);
     };
 
     it('returns no money when the commit is refused', async () => {
-        // The year holds this image once. The public document would hold it twice, over Firestore's 1 MiB limit.
-        const logo = 'data:image/png;base64,' + 'A'.repeat(600 * 1024);
-        await editYear({ bills: [{ id: 'bill', name: 'Internet', logo, amount: 100, billingFrequency: 'annual', members: [1, 2] }] });
+        // The year holds this name once. The public document would hold it twice, over Firestore's 1 MiB limit.
+        await editYear({ bills: [{ id: 'bill', name: 'A'.repeat(600 * 1024), amount: 100, billingFrequency: 'annual', members: [1, 2] }] });
         await expectNothingCommitted();
     });
 

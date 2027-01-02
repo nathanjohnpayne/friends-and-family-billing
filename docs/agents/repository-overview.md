@@ -109,7 +109,7 @@ Family Bill Splitter is a cloud-based web application for coordinating and settl
 │   ├── index.js                   # Cloud Functions v2 entry point (sendEmail, resolveShareToken, submitDispute, etc.)
 │   ├── money.mjs                  # Unused ADR 0010 exact rational math and generic cent allocator
 │   ├── money.js                   # Node 24 CJS entry for money.mjs (no top-level await)
-│   ├── household-money.mjs        # Exact household sources, holds, carry and review money edges; public payload and digest inputs (unused until #676)
+│   ├── household-money.mjs        # Exact household sources, holds, carry and review money edges; public payload and digest inputs
 │   ├── household-money.js         # Node 24 CJS entry for household-money.mjs
 │   ├── billing.js                 # Shared billing utilities for Cloud Functions
 │   └── package.json               # Cloud Functions dependencies (firebase-admin, firebase-functions, resend)
@@ -194,7 +194,7 @@ after M2a and before M4 Functions activation.
 | `/dashboard` | Yes | Dashboard — KPIs, settlement board, lifecycle bar |
 | `/manage` | Yes | Members, Bills, Invoicing, Reviews tabs |
 | `/settings` | Yes | Year management + payment methods |
-| `/share` | No | Public billing summary via `publicShares` collection |
+| `/share` | No | Public billing summary from `/resolveShareToken` |
 | `/login` | No | Email/Password and Google Sign-In |
 
 ### Architecture
@@ -327,16 +327,14 @@ after M2a and before M4 Functions activation.
   ├── memberId: number
   ├── billingYearId: string
   ├── scopes: string[]
-  ├── member: { id, name, email, phone }
-  ├── bills: Array<{ billId, billName, monthlyShare, annualShare }>
-  ├── total: number
-  ├── monthlyTotal: number
-  ├── linkedMembers: Array<{ id, name, bills, total, monthlyTotal }>
-  ├── paymentMethods: Array<{ type, label, ... }>
-  ├── payments: Array<{ amount, receivedAt, note, method }>
-  ├── paymentTotal: number
-  ├── yearLabel: string
-  └── updatedAt: string (ISO 8601)
+  ├── memberName, year: string
+  ├── moneyProjectionVersion: 1
+  ├── financialState: 'available' | 'unavailable'  (unavailable stores none of the sections below)
+  ├── summary, linkedMembers, paymentSummary, serviceCredits?, carriedItems?  (summary:read)
+  ├── pendingCharges (usageCharges:read), paymentHistory (payments:read), paymentMethods (paymentMethods:read)
+  ├── expiresAt: Timestamp | null, revoked: boolean  (copies; shareTokens decides)
+  ├── accessCount: number, lastAccessedAt: Timestamp
+  └── updatedAt: Timestamp
 ```
 
 **Storage path:** `users/{userId}/disputes/{disputeId}/{timestamp}_{filename}`
@@ -426,7 +424,7 @@ Manages the full share link lifecycle: create, revoke, update scopes, refresh pu
 - `household.js` — `planHouseholdEdit()`, `findHouseholdContactId()`, `getHouseholdMemberIds()`, `getHouseholdName()`, `defaultHouseholdName()`; the mutation is `BillingYearService.saveHousehold()` / `changeHouseholdContact()` (ADR 0011)
 - `share.js` — `generateRawToken()`, `hashToken()`, `buildPublicShareData()`, `refreshPublicShares()`
 - `share-source.js` — `buildShareDocument()`, the one place a client writer builds a public share document; `currentNotices()` / `boundNotices()` and the read functions that `useRefundNotices` reports to (#674)
-- `public-money-protocol.js` — `admitPublicShare()`, `hasMoneyProtocol()`; decides what the share page may show from one response (inactive until #676)
+- `public-money-protocol.js` — `admitPublicShare()`; decides what the share page may show from one response
 - `invoice.js` — `buildInvoiceSubject()`, `buildInvoiceBody()`, `buildFullInvoiceText()`, `getInvoiceSummaryContext()`, `renderInvoiceTemplate()`, `buildInvoiceTemplateEmailPayload()`; `renderInvoiceTemplate()` is the canonical HTML path for Invoicing preview and template-generated email output
 - `sms.js` — `buildSmsDeepLink()`, `openSmsComposer()`
 - `formatting.js` — Currency, date, and number formatting utilities
@@ -440,9 +438,9 @@ Manages the full share link lifecycle: create, revoke, update scopes, refresh pu
 ### Cloud Functions (functions/index.js)
 All functions use the **v2 API** (`firebase-functions/v2/https` with `onRequest`). They are deployed to `us-central1`.
 
-> **Note:** The GCP organization policy blocks granting `allUsers` the Cloud Run invoker role, so these functions cannot be made publicly accessible. The React share page (`ShareView.jsx`) reads data directly from the `publicShares` Firestore collection, with a fallback to the `resolveShareToken` Cloud Function. Dispute-related functions are called via Firebase Hosting rewrites or direct URLs.
+> **Note:** The GCP organization policy blocks granting `allUsers` the Cloud Run invoker role, so these functions cannot be made publicly accessible. The share page calls `resolveShareToken` and the other member functions through Firebase Hosting rewrites, and since #676 it has no other source: check that `/resolveShareToken` answers a visitor before each Hosting release.
 
-- `resolveShareToken` — POST endpoint: validates share token, returns billing summary, linked members, payment data, disputes (if `disputes:read` scope), and payment methods. Under `summary:read`, includes member-safe `carriedItems` with separate floor remainder and unused net incoming credit; self-heals the same field into `publicShares` and deletes stale carried details when absent or no longer scoped. Writes audit log entry on access.
+- `resolveShareToken` — POST endpoint, the share page's only source of data (#676). `admitShareVisit` validates the token, reads the year and its requests, and writes the `publicShares` copy and its private `shareCacheAdmissions` certificate in one transaction. Returns the version 1 payload of `buildPublicMoneyPayload`, with Review Requests and Refund Notices under their own scopes. Writes no audit log entry.
 - `requestShareLink` — POST endpoint: emails the Administrator a request for a new link. Takes the raw `token` (a token hash alone has no effect), serves only a revoked or expired link, and is limited to one request per link per 24 hours (#464).
 - `submitDispute` — POST endpoint: creates a dispute from a share link (requires `disputes:create` scope), rate-limited to 10 per 24 hours per token. Writes audit log entry.
 - `getEvidenceUrl` — POST endpoint: returns a 1-hour signed URL for a dispute evidence file (requires `disputes:read` scope, validates member ownership)
@@ -530,16 +528,15 @@ Currently implemented Firebase Analytics events:
 - Images stored as base64 strings in Firestore (subject to document size limits)
 - No PDF generation (invoices are printable HTML)
 - Single Firestore document per billing year (may hit 1MB limit with many large images)
-- GCP organization policy blocks making Cloud Functions publicly accessible; share page reads from `publicShares` Firestore collection instead
-- Existing share links generated before the `publicShares` migration must be regenerated
+- GCP organization policy blocks making Cloud Functions publicly accessible; the share page reaches them through Firebase Hosting rewrites
 
 ### Troubleshooting
 - **Data not loading:** Hard refresh (Cmd+Shift+R / Ctrl+Shift+R), check console, verify `.env.local` has correct Firebase config
 - **Auth issues:** Verify providers are enabled in Firebase Console, check authorized domains
 - **Payment errors:** Data repair runs automatically on load; re-enter payment amounts if needed
 - **Billing year issues:** Check browser console for service errors; use year selector to switch years
-- **Share links not loading:** Regenerate the share link --- older links created before the `publicShares` migration won't have data in Firestore
-- **Cloud Functions 403:** Expected due to GCP org policy; share page reads from Firestore directly, not Cloud Functions
+- **Share links not loading:** The page needs `/resolveShareToken`. Check the function's log for "Share admission failed."; a link without a stored `publicShares` copy works, and gets one at its next visit
+- **Cloud Functions 403:** Direct function URLs can answer 403 due to GCP org policy; use the Hosting rewrites. A 403 from `/resolveShareToken` itself means a revoked or expired link, or a visitor who cannot reach the function, and then no share page works
 
 
 The repository enables current-head external-review enforcement through `codex.external_review_gate.enabled`; see [the local review policy](../../REVIEW_POLICY.md#external-clearance-enforcement-in-this-repository) for activation and approval-count rollout requirements.

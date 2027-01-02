@@ -251,7 +251,7 @@ All run in `us-central1`. The HTTP functions are reached through Hosting rewrite
 
 | Function | Trigger | Purpose |
 |---|---|---|
-| `resolveShareToken` | HTTP | Validate a share token and return the live Household summary for its scopes; refreshes the `publicShares` cache |
+| `resolveShareToken` | HTTP | Validate a share token and return the Household summary for its scopes; checks every visit in one transaction, and reuses the `publicShares` copy only when it still matches the year |
 | `requestShareLink` | HTTP | From an expired or revoked link, email the Administrator a request for a new one (rate-limited) |
 | `submitDispute` | HTTP | Create a Review Request from a share link (`disputes:create`) |
 | `getEvidenceUrl` | HTTP | Return a short-lived signed URL for Review Request evidence |
@@ -259,7 +259,7 @@ All run in `us-central1`. The HTTP functions are reached through Hosting rewrite
 | `submitRefundConfirmation` | HTTP | Record a member's "received" / "not received" answer on a Refund Notice |
 | `processMailQueue` | Firestore `mailQueue` document created | Validate sender, recipient and rate limit, render HTML, send through Resend |
 
-The share-page functions append to a server-only `auditLog` under the Administrator's user document (share views, Review Requests, decisions, refund confirmations).
+The share-page functions append to a server-only `auditLog` under the Administrator's user document (Review Requests, decisions, refund confirmations).
 
 ### Firestore Collections
 
@@ -270,7 +270,7 @@ The share-page functions append to a server-only `auditLog` under the Administra
 | `users/{uid}/billingYears/{yearId}/disputes/{id}` | Review Requests, Refund Notices and Charge Notices | Owner; members via Cloud Functions |
 | `users/{uid}/auditLog/{id}` | Server-written audit entries | Owner read; server write |
 | `shareTokens/{sha256}` | Share-link metadata: owner, member, year, scopes, expiry, revocation | Owner |
-| `publicShares/{sha256}` | Cached share-page payload | Get by hash while the link is live; owner list; guests update access counters only |
+| `publicShares/{sha256}` | Stored share-page payload and view count; the share page itself asks `resolveShareToken` | Get by hash while the link is live; owner list; guests update access counters only |
 | `publicQrCodes/{uid}_{id}` | Payment-method QR images | Get by ID; owner list and write |
 | `mailQueue/{id}` | Outbound email awaiting `processMailQueue` | Client create (own `uid`, `pending`, fixed field allowlist); owner read |
 
@@ -601,7 +601,7 @@ The app runs on Firebase Hosting, Cloud Firestore, Firebase Storage (Review Requ
 - ✅ Configurable payment methods (Venmo, Zelle, Cash App, PayPal, Apple Cash, Check, Other)
 - ✅ Review Request system (originally called "disputes") with evidence uploads
 - ✅ Cloud Functions v2 for Review Request submission and evidence access
-- ✅ Direct Firestore reads for share link data (via `publicShares` collection)
+- ✅ Share pages served by `resolveShareToken`, with the stored `publicShares` copy reused only while it matches the year
 - ✅ Design tokens system (design-tokens.css)
 - ✅ Google Sign-In as primary authentication
 - ✅ E.164 phone number support
